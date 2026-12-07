@@ -520,6 +520,7 @@ export class TelemetryVisualizer {
    Pointer-Tracking Glass Specular Sheen + Viewport-Aware Tooltip
    ========================================================================= */
 export function initGlobalPolish(): void {
+  document.addEventListener('contextmenu', event => event.preventDefault());
   let tipTimer: number | null = null;
   document.addEventListener('pointerover', e => {
     const el = (e.target as HTMLElement | null)?.closest<HTMLElement>('[data-tip]');
