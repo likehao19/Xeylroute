@@ -243,8 +243,11 @@ export function mountPreviewApp(shell: ShellController): void {
   }
 
   function renderNodes(): void {
-    $('nodesGroupsPane').hidden = nodesSub !== 'groups';
+    const needsImport = activeNodes().length === 0;
+    $('nodesEmpty').hidden = nodesSub !== 'groups' || !needsImport;
+    $('nodesGroupsPane').hidden = nodesSub !== 'groups' || needsImport;
     $('nodesSitesPane').hidden = nodesSub !== 'sites';
+    $('nodesActionBtn').hidden = nodesSub === 'groups' && needsImport;
     $('nodesActionBtn').textContent = nodesSub === 'groups' ? '全部节点测速' : '全部站点测速';
 
     const q = shell.getSearch().trim().toLowerCase();
@@ -875,6 +878,7 @@ export function mountPreviewApp(shell: ShellController): void {
     if (f) { importLink(f.name); input.value = ''; }
   });
 
+  $('nodesImportBtn').addEventListener('click', () => $('subImportBtn').click());
   $('subImportBtn').addEventListener('click', () => {
     openSheet({
       title: '导入订阅或节点',

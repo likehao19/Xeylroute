@@ -1277,7 +1277,7 @@ export function mountDesktopApp(shell: ShellController): void {
   }
 
   function renderNodes(): void {
-    const needsImport = liveStatus?.configured === false;
+    const needsImport = allSelectableNodes().length === 0;
     $('nodesEmpty').hidden = nodesSub !== 'groups' || !needsImport;
     $('nodesImportBtn').hidden = $('nodesEmpty').hidden;
     $('nodesGroupsPane').hidden = nodesSub !== 'groups' || needsImport;
@@ -1285,7 +1285,7 @@ export function mountDesktopApp(shell: ShellController): void {
     const actBtn = $<HTMLButtonElement>('nodesActionBtn');
     actBtn.textContent = batchTesting ? '测速中…' : nodesSub === 'groups' ? '全部测延迟' : '全部站点测速';
     actBtn.hidden = nodesSub === 'groups' && needsImport;
-    actBtn.disabled = needsImport || batchTesting || networkUpdating || changingSubscription;
+    actBtn.disabled = liveStatus?.configured === false || batchTesting || networkUpdating || changingSubscription;
     const bandwidth = $<HTMLButtonElement>('nodesBandwidthBtn');
     bandwidth.hidden = nodesSub !== 'groups' || needsImport;
     bandwidth.disabled = actBtn.disabled;

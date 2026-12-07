@@ -208,7 +208,7 @@ TUN 接管范围|TUN scope
 常用网站测速|Website tests
 固定 SOCKS5 入口|Fixed SOCKS5 listeners
 还没有代理节点|No proxy nodes yet
-用右上角的导入按钮添加订阅链接、分享链接或配置文件。|Use Import to add a subscription, share link, or config file.
+添加订阅链接、节点分享链接或配置文件后，即可选择节点并测速。|Import a subscription, node share link, or config file to select and test proxy nodes.
 搜索固定入口|Search fixed listeners
 搜索节点、订阅或端口|Search nodes, subscriptions, or ports
 策略分组|Proxy groups
