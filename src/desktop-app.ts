@@ -2803,7 +2803,8 @@ rules:
       // Include saved helpers even when they have exited since the assignment was made.
       if (app) {
         const candidates = [...new Set([...paths, ...savedPaths])].map(path => ({ path, name: '', exe: '' }));
-        paths = groupRunningApps(candidates).find(group => group.paths.includes(pathKey))?.paths ?? paths;
+        const savedApp = groupRunningApps(candidates).find(group => group.paths.includes(pathKey));
+        if (savedApp) paths = [...new Set([...paths, ...savedApp.paths])];
       }
       const members = new Set(paths.map(programRuleKey));
       paths = [...savedPaths].filter(path => members.has(programRuleKey(path)));

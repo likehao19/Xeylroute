@@ -45,6 +45,8 @@ pub async fn check_process_instances(instances: Vec<ProcessInstance>) -> Result<
 #[serde(rename_all = "camelCase")]
 pub struct ProcessInfo {
     pid: u32,
+    #[cfg(windows)]
+    parent_pid: u32,
     name: String,
     exe: String,
     path: String,
@@ -148,6 +150,7 @@ mod platform {
         let ticks = (u64::from(created.dwHighDateTime) << 32) | u64::from(created.dwLowDateTime);
         Some(ProcessInfo {
             pid,
+            parent_pid: 0,
             name,
             exe,
             path,
@@ -201,6 +204,7 @@ mod platform {
             if let Some(mut info) = query_process(entry.th32ProcessID)
                 .filter(|process| !is_windows_component(&process.path, &hidden_roots))
             {
+                info.parent_pid = entry.th32ParentProcessID;
                 info.thread_count = entry.cntThreads;
                 let (name, icon) = metadata
                     .entry(info.path.to_lowercase())

@@ -178,6 +178,7 @@ export type ConnectionLogRow = {
 
 export type RunningProcess = {
   pid: number;
+  parentPid?: number;
   name: string;
   exe: string;
   path: string;

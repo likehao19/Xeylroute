@@ -81,3 +81,25 @@ test('Cargo groups a Rustup launcher with its toolchain executable in the same h
   assert.deepEqual(cargo.paths, [toolchain, 'C:/Users/dev/.cargo/bin/cargo.exe']);
   assert.equal(cargo.instances, 2);
 });
+
+test('Windows applets and crash reporters follow their verified host without merging names across apps', () => {
+  const child = (pid, parentPid, path, startedAt = String(1000 + pid)) => ({
+    ...process(pid, path), parentPid, startedAt,
+  });
+  const apps = groupRunningApps([
+    child(1, 0, 'E:/Tencent/Weixin/Weixin.exe'),
+    child(2, 1, 'C:/Profile/Tencent/xwechat/xplugin/plugins/RadiumWMPF/WeChatAppEx.exe'),
+    child(3, 2, 'C:/Profile/Tencent/xwechat/xplugin/plugins/RadiumWMPF/WeChatAppEx.exe'),
+    child(4, 1, 'E:/Tencent/Weixin/4.2.1.11/crashpad_handler.exe'),
+    child(5, 0, 'E:/Apps/WXWork/WXWork.exe'),
+    child(6, 5, 'C:/Profile/Tencent/WXWork/wmpf_Applet/2.1/runtime/WeChatAppEx.exe'),
+    child(7, 5, 'E:/Apps/WXWork/5.0.16.6016/WeComAgent/wecom-agent.exe'),
+    child(8, 5, 'E:/Apps/WXWork/5.0.16.6016/bugly/x64/crashpad_handler.exe'),
+    child(9, 5, 'E:/Apps/WXWork/old/crashpad_handler.exe', '1000'),
+    child(10, 1, 'D:/Other/crashpad_handler.exe'),
+    child(11, 1, 'E:/Tencent/Weixin/OtherApp.exe'),
+  ]);
+  assert.deepEqual(apps.find(app => app.pid === 1).members.map(item => item.pid).sort(), [1, 2, 3, 4]);
+  assert.deepEqual(apps.find(app => app.pid === 5).members.map(item => item.pid).sort(), [5, 6, 7, 8]);
+  assert.deepEqual(apps.filter(app => app.instances === 1).map(app => app.pid).sort((a, b) => a - b), [9, 10, 11]);
+});

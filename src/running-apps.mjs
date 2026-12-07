@@ -21,6 +21,21 @@ function windowsAppOwner(path) {
   }
 }
 
+/** @param {string} child @param {string} parent */
+function isWindowsHelperOf(child, parent) {
+  if (child === parent) return true;
+  const directory = parent.slice(0, parent.lastIndexOf('/') + 1);
+  if (child.startsWith(directory)) {
+    const relative = child.slice(directory.length);
+    if (/(?:^|\/)(?:crashpad_handler|[^/]*crashhandler)\.exe$/.test(relative)) return true;
+    const app = parent.slice(directory.length, -4);
+    if (directory.endsWith(`/${app}/`) && /^\d+(?:\.\d+)+\//.test(relative)) return true;
+  }
+  // These applet runtimes live in per-user data instead of the host's install directory.
+  return (parent.endsWith('/weixin.exe') && /\/tencent\/xwechat\/xplugin\/plugins\/radiumwmpf\/wechatappex\.exe$/.test(child))
+    || (parent.endsWith('/wxwork.exe') && /\/tencent\/wxwork\/wmpf_applet\/.*\/wechatappex\.exe$/.test(child));
+}
+
 /**
  * Score how likely an executable is to be the primary binary inside a package/bundle.
  * Lower score wins.
@@ -37,12 +52,29 @@ function primaryRank(path, bundleRoot) {
 }
 
 /**
- * @template {{path:string, name:string, exe:string}} T
+ * @template {{path:string, name:string, exe:string, pid?:number, parentPid?:number, startedAt?:string}} T
  * @param {T[]} processes
  */
 export function groupRunningApps(processes) {
   /** @type {Map<string, T[]>} */
   const paths = new Map();
+  const byPid = new Map(processes.filter(process => process.pid).map(process => [process.pid, process]));
+  /** @param {T} process */
+  function liveOwnerPath(process) {
+    let path = normalizedProgramPath(process.path);
+    let parent = byPid.get(process.parentPid);
+    // Windows creation ticks are decimal strings. Compare without losing precision.
+    while (parent?.startedAt && process.startedAt
+      && (parent.startedAt.length < process.startedAt.length
+        || (parent.startedAt.length === process.startedAt.length && parent.startedAt < process.startedAt))) {
+      const parentPath = normalizedProgramPath(parent.path);
+      if (!isWindowsHelperOf(path, parentPath)) break;
+      process = parent;
+      path = parentPath;
+      parent = byPid.get(process.parentPid);
+    }
+    return path;
+  }
   for (const process of processes) {
     const path = normalizedProgramPath(process.path);
     if (paths.has(path)) paths.get(path).push(process);
@@ -51,6 +83,8 @@ export function groupRunningApps(processes) {
   const executables = [...paths].map(([path, members]) => {
     const winPackage = path.match(/^.*?\/windowsapps\/[^/]+_[^/]+\//)?.[0];
     const macBundle = macosBundleRoot(path);
+    const liveOwners = new Set(members.map(liveOwnerPath));
+    const liveOwner = liveOwners.size === 1 ? liveOwners.values().next().value : undefined;
     return {
       path,
       members,
@@ -59,10 +93,12 @@ export function groupRunningApps(processes) {
       packageRoot: winPackage || macBundle,
       macBundle,
       windowsOwner: windowsAppOwner(path),
+      liveOwner: liveOwner !== path ? liveOwner : undefined,
     };
   });
   /** @type {Map<string, (typeof executables)[number][]>} */
   const applications = new Map();
+  const executablesByPath = new Map(executables.map(entry => [entry.path, entry]));
   for (const entry of executables) {
     const owner = entry.packageRoot || entry.windowsOwner ? undefined : executables
       .filter(candidate => !candidate.packageRoot
@@ -70,7 +106,9 @@ export function groupRunningApps(processes) {
         && (entry.directory === candidate.directory || entry.directory.startsWith(candidate.directory + '/'))
         && (entry.stem.startsWith(candidate.stem + '_') || entry.stem.startsWith(candidate.stem + '-')))
       .sort((a, b) => b.directory.length - a.directory.length)[0];
-    const key = entry.packageRoot || entry.windowsOwner?.key || owner?.path || entry.path;
+    const liveOwner = executablesByPath.get(entry.liveOwner);
+    const key = entry.packageRoot || entry.windowsOwner?.key || liveOwner?.packageRoot
+      || liveOwner?.windowsOwner?.key || liveOwner?.path || owner?.path || entry.path;
     const group = applications.get(key) || [];
     group.push(entry);
     applications.set(key, group);
