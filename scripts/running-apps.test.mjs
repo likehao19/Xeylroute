@@ -51,3 +51,33 @@ test('macOS .app bundle groups main executable with nested Framework helper apps
   assert.equal(grouped.paths.length, 3);
   assert.equal(grouped.paths[0], '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome');
 });
+
+test('Tencent Meeting groups known helpers under the main executable of each installation', () => {
+  const root = 'E:/App/Tencent/WeMeet';
+  const apps = groupRunningApps([
+    process(1, `${root}/3.49.3.407/WMExternal.exe`, '腾讯会议'),
+    process(2, `${root}/wemeetapp.exe`, '腾讯会议'),
+    process(3, `${root}/3.49.3.407/XnnExternal.exe`, '腾讯会议'),
+    process(4, `${root}/3.49.3.407/WeMeetCrashHandler.exe`, '腾讯会议'),
+    process(5, 'D:/Apps/WeMeet/wemeetapp.exe', '腾讯会议'),
+    process(6, `${root}/3.49.3.407/Other.exe`, '腾讯会议'),
+  ]);
+  const meeting = apps.find(app => app.path === `${root}/wemeetapp.exe`);
+  assert.equal(apps.length, 3);
+  assert.equal(meeting.instances, 4);
+  assert.equal(meeting.paths.length, 4);
+});
+
+test('Cargo groups a Rustup launcher with its toolchain executable in the same home directory', () => {
+  const toolchain = 'C:/Users/dev/.rustup/toolchains/stable-x86_64-pc-windows-msvc/bin/cargo.exe';
+  const apps = groupRunningApps([
+    process(1, 'C:/Users/dev/.cargo/bin/cargo.exe', 'cargo'),
+    process(2, toolchain, 'cargo'),
+    process(3, 'D:/Tools/cargo.exe', 'cargo'),
+    process(4, 'C:/Users/other/.cargo/bin/cargo.exe', 'cargo'),
+  ]);
+  assert.equal(apps.length, 3);
+  const cargo = apps.find(app => app.path === toolchain);
+  assert.deepEqual(cargo.paths, [toolchain, 'C:/Users/dev/.cargo/bin/cargo.exe']);
+  assert.equal(cargo.instances, 2);
+});

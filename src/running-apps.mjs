@@ -10,6 +10,17 @@ function macosBundleRoot(normalizedPath) {
   return match ? match[0] : undefined;
 }
 
+/** @param {string} path */
+function windowsAppOwner(path) {
+  const meeting = path.match(/^([a-z]:(?:\/[^/]+)*\/wemeet)\/(?:wemeetapp|(?:\d+(?:\.\d+)+\/)?(?:wmexternal|xnnexternal|wemeetcrashhandler))\.exe$/);
+  if (meeting) return { key: `${meeting[1]}/wemeetapp.exe`, rank: 0 };
+
+  const cargo = path.match(/^([a-z]:(?:\/[^/]+)*)\/(\.cargo\/bin|\.rustup\/toolchains\/[^/]+\/bin)\/cargo\.exe$/);
+  if (cargo) {
+    return { key: `${cargo[1]}/.cargo/bin/cargo.exe`, rank: cargo[2] === '.cargo/bin' ? 1 : 0 };
+  }
+}
+
 /**
  * Score how likely an executable is to be the primary binary inside a package/bundle.
  * Lower score wins.
@@ -47,25 +58,27 @@ export function groupRunningApps(processes) {
       stem: path.slice(path.lastIndexOf('/') + 1).replace(/\.exe$/, ''),
       packageRoot: winPackage || macBundle,
       macBundle,
+      windowsOwner: windowsAppOwner(path),
     };
   });
   /** @type {Map<string, (typeof executables)[number][]>} */
   const applications = new Map();
   for (const entry of executables) {
-    const owner = entry.packageRoot ? undefined : executables
+    const owner = entry.packageRoot || entry.windowsOwner ? undefined : executables
       .filter(candidate => !candidate.packageRoot
         && candidate.directory.endsWith('/' + candidate.stem)
         && (entry.directory === candidate.directory || entry.directory.startsWith(candidate.directory + '/'))
         && (entry.stem.startsWith(candidate.stem + '_') || entry.stem.startsWith(candidate.stem + '-')))
       .sort((a, b) => b.directory.length - a.directory.length)[0];
-    const key = entry.packageRoot || owner?.path || entry.path;
+    const key = entry.packageRoot || entry.windowsOwner?.key || owner?.path || entry.path;
     const group = applications.get(key) || [];
     group.push(entry);
     applications.set(key, group);
   }
   return [...applications].map(([owner, group]) => {
     group.sort((a, b) =>
-      Number(b.path === owner) - Number(a.path === owner)
+      (a.windowsOwner?.rank ?? 0) - (b.windowsOwner?.rank ?? 0)
+      || Number(b.path === owner) - Number(a.path === owner)
       || primaryRank(a.path, a.macBundle) - primaryRank(b.path, b.macBundle)
       || a.directory.length - b.directory.length
       || b.members.length - a.members.length
