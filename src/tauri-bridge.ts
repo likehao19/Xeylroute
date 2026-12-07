@@ -179,6 +179,9 @@ export type ConnectionLogRow = {
 export type RunningProcess = {
   pid: number;
   parentPid?: number;
+  installedApp?: { root: string; name: string; primaryPath: string | null } | null;
+  background?: boolean;
+  packageName?: string | null;
   name: string;
   exe: string;
   path: string;

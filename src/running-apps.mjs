@@ -1,4 +1,5 @@
 export const normalizedProgramPath = path => String(path || '').replaceAll('\\', '/').toLowerCase();
+const crashReporter = /^(?:crashpad_handler|.*crashhandler)$/;
 
 /**
  * Extract the outermost macOS `.app/` bundle root (e.g. `/applications/google chrome.app/`)
@@ -25,12 +26,15 @@ function windowsAppOwner(path) {
 function isWindowsHelperOf(child, parent) {
   if (child === parent) return true;
   const directory = parent.slice(0, parent.lastIndexOf('/') + 1);
+  const app = parent.slice(directory.length, -4);
   if (child.startsWith(directory)) {
     const relative = child.slice(directory.length);
     if (/(?:^|\/)(?:crashpad_handler|[^/]*crashhandler)\.exe$/.test(relative)) return true;
-    const app = parent.slice(directory.length, -4);
     if (directory.endsWith(`/${app}/`) && /^\d+(?:\.\d+)+\//.test(relative)) return true;
   }
+  const appData = child.split('/appdata/')[1]?.split('/');
+  if (directory.endsWith(`/${app}/`) && appData
+    && ['local', 'locallow', 'roaming'].includes(appData[0]) && appData.slice(1, -1).includes(app)) return true;
   // These applet runtimes live in per-user data instead of the host's install directory.
   return (parent.endsWith('/weixin.exe') && /\/tencent\/xwechat\/xplugin\/plugins\/radiumwmpf\/wechatappex\.exe$/.test(child))
     || (parent.endsWith('/wxwork.exe') && /\/tencent\/wxwork\/wmpf_applet\/.*\/wechatappex\.exe$/.test(child));
@@ -52,7 +56,7 @@ function primaryRank(path, bundleRoot) {
 }
 
 /**
- * @template {{path:string, name:string, exe:string, pid?:number, parentPid?:number, startedAt?:string}} T
+ * @template {{path:string, name:string, exe:string, pid?:number, parentPid?:number, startedAt?:string, background?:boolean, packageName?:string|null, installedApp?: {root:string, name:string, primaryPath:string|null}|null}} T
  * @param {T[]} processes
  */
 export function groupRunningApps(processes) {
@@ -68,6 +72,7 @@ export function groupRunningApps(processes) {
       && (parent.startedAt.length < process.startedAt.length
         || (parent.startedAt.length === process.startedAt.length && parent.startedAt < process.startedAt))) {
       const parentPath = normalizedProgramPath(parent.path);
+      if (process.installedApp && process.installedApp.root !== parent.installedApp?.root) break;
       if (!isWindowsHelperOf(path, parentPath)) break;
       process = parent;
       path = parentPath;
@@ -81,7 +86,7 @@ export function groupRunningApps(processes) {
     else paths.set(path, [process]);
   }
   const executables = [...paths].map(([path, members]) => {
-    const winPackage = path.match(/^.*?\/windowsapps\/[^/]+_[^/]+\//)?.[0];
+    const packageName = members[0].packageName?.toLowerCase() || path.match(/\/windowsapps\/([^/]+_[^/]+)\//)?.[1];
     const macBundle = macosBundleRoot(path);
     const liveOwners = new Set(members.map(liveOwnerPath));
     const liveOwner = liveOwners.size === 1 ? liveOwners.values().next().value : undefined;
@@ -90,9 +95,10 @@ export function groupRunningApps(processes) {
       members,
       directory: path.slice(0, path.lastIndexOf('/')),
       stem: path.slice(path.lastIndexOf('/') + 1).replace(/\.exe$/, ''),
-      packageRoot: winPackage || macBundle,
+      packageRoot: packageName ? `package:${packageName}` : macBundle,
       macBundle,
       windowsOwner: windowsAppOwner(path),
+      installedApp: members[0].installedApp,
       liveOwner: liveOwner !== path ? liveOwner : undefined,
     };
   });
@@ -107,24 +113,32 @@ export function groupRunningApps(processes) {
         && (entry.stem.startsWith(candidate.stem + '_') || entry.stem.startsWith(candidate.stem + '-')))
       .sort((a, b) => b.directory.length - a.directory.length)[0];
     const liveOwner = executablesByPath.get(entry.liveOwner);
-    const key = entry.packageRoot || entry.windowsOwner?.key || liveOwner?.packageRoot
-      || liveOwner?.windowsOwner?.key || liveOwner?.path || owner?.path || entry.path;
+    const key = entry.packageRoot || entry.windowsOwner?.key || entry.installedApp?.root || liveOwner?.packageRoot
+      || liveOwner?.windowsOwner?.key || liveOwner?.installedApp?.root || liveOwner?.path || owner?.path || entry.path;
     const group = applications.get(key) || [];
     group.push(entry);
     applications.set(key, group);
   }
   return [...applications].map(([owner, group]) => {
     group.sort((a, b) =>
-      (a.windowsOwner?.rank ?? 0) - (b.windowsOwner?.rank ?? 0)
+      Number(b.path === b.installedApp?.primaryPath) - Number(a.path === a.installedApp?.primaryPath)
+      || (a.windowsOwner?.rank ?? 0) - (b.windowsOwner?.rank ?? 0)
       || Number(b.path === owner) - Number(a.path === owner)
       || primaryRank(a.path, a.macBundle) - primaryRank(b.path, b.macBundle)
+      || Number(crashReporter.test(a.stem)) - Number(crashReporter.test(b.stem))
+      || Number(a.members.every(member => member.background)) - Number(b.members.every(member => member.background))
       || a.directory.length - b.directory.length
       || b.members.length - a.members.length
       || a.path.localeCompare(b.path)
     );
     const primary = group[0].members[0];
     const members = group.flatMap(entry => entry.members);
-    return { ...primary, members, paths: group.map(entry => entry.members[0].path), instances: members.length };
+    const installedApp = group.find(entry => entry.installedApp?.root === owner)?.installedApp;
+    const background = members.every(member => member.background === true)
+      || /^package:(?:microsoft\.(?:widgetsplatformruntime|startexperiencesapp)|microsoftwindows\.client\.webexperience)_/.test(owner)
+      || (!installedApp && group.every(entry => crashReporter.test(entry.stem)));
+    return { ...primary, name: installedApp?.name || primary.name, members, background,
+      paths: group.map(entry => entry.members[0].path), instances: members.length };
   }).sort((a, b) => {
     const first = a.name.toLowerCase();
     const second = b.name.toLowerCase();

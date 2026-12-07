@@ -1195,7 +1195,7 @@ export function mountDesktopApp(shell: ShellController): void {
 
     // Right App Exits (real top 4 grouped apps)
     const ruleMap = programPathExits();
-    const topApps = liveApps.filter(app => !q || [app.name, ...app.paths].some(value => value.toLowerCase().includes(q))).slice(0, 4);
+    const topApps = liveApps.filter(app => !app.background && (!q || [app.name, ...app.paths].some(value => value.toLowerCase().includes(q)))).slice(0, 4);
     $('homeAppExits').innerHTML = topApps.length
       ? topApps.map(app => {
           const exits = new Set(app.paths.map(p => ruleMap.get(programRuleKey(p)) || ''));
@@ -1896,9 +1896,9 @@ rules:
       ? liveApps.filter(app => matchQuery(app) || app.members.some(matchQuery))
       : liveProcesses.filter(matchQuery);
 
-    $('splitProcsPane').innerHTML = `
-      <div class="mac-card flush">
-        ${rows.map(item => {
+    const pane = $('splitProcsPane');
+    const backgroundOpen = pane.querySelector('#backgroundApps[open]') !== null;
+    const renderRows = (items: RunningProcess[]) => items.map(item => {
           const isApp = procScanType === 'app';
           const appItem = isApp ? (item as GroupedRunningApp) : null;
           const paths = appItem ? appItem.paths : [item.path];
@@ -1942,8 +1942,17 @@ rules:
               </div>
             </div>
           `;
-        }).join('') || `<div style="padding:36px;text-align:center;color:var(--muted)">没有匹配的运行程序</div>`}
-      </div>
+        }).join('');
+    const background = procScanType === 'app' ? rows.filter(item => item.background) : [];
+    const visibleApps = procScanType === 'app' ? rows.filter(item => !item.background) : rows;
+    pane.innerHTML = `
+      ${visibleApps.length ? `<div class="mac-card flush">${renderRows(visibleApps)}</div>` : ''}
+      ${background.length ? `
+        <details class="mac-card flush rule-app-group" id="backgroundApps" ${q || backgroundOpen ? 'open' : ''}>
+          <summary><span>后台组件</span> <small>${background.length}</small></summary>
+          ${renderRows(background)}
+        </details>` : ''}
+      ${!rows.length ? '<div class="mac-card rule-empty">没有匹配的运行程序</div>' : ''}
     `;
   }
 

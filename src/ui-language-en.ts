@@ -54,6 +54,7 @@ TUN 接管范围|TUN scope
 创建分组|Create group
 按软件|Apps
 按进程|By process
+后台组件|Background components
 测试域名|Test domain
 例如 github.com|e.g. github.com
 仅测试域名|Domain only

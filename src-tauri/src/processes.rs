@@ -1,6 +1,10 @@
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
 use serde::{Deserialize, Serialize};
 
+#[cfg(windows)]
+#[path = "processes/windows_apps.rs"]
+mod windows_apps;
+
 #[derive(Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ProcessInstance {
@@ -47,6 +51,12 @@ pub struct ProcessInfo {
     pid: u32,
     #[cfg(windows)]
     parent_pid: u32,
+    #[cfg(windows)]
+    installed_app: Option<windows_apps::InstalledApp>,
+    #[cfg(windows)]
+    background: bool,
+    #[cfg(windows)]
+    package_name: Option<String>,
     name: String,
     exe: String,
     path: String,
@@ -79,11 +89,13 @@ pub async fn list_process_threads(pid: u32, started_at: String) -> Result<Vec<Th
 #[cfg(windows)]
 mod platform {
     use super::{ProcessInfo, ProcessInstance, ThreadInfo};
+    use super::windows_apps;
     use std::{collections::HashMap, io, mem::size_of, path::Path};
     use windows_sys::Win32::{
         Foundation::{CloseHandle, FILETIME, HANDLE, INVALID_HANDLE_VALUE, WAIT_TIMEOUT},
-        Storage::FileSystem::SYNCHRONIZE,
+        Storage::{FileSystem::SYNCHRONIZE, Packaging::Appx::GetPackageFullName},
         System::{
+            RemoteDesktop::ProcessIdToSessionId,
             Diagnostics::ToolHelp::{
                 CreateToolhelp32Snapshot, Process32FirstW, Process32NextW, Thread32First,
                 Thread32Next, PROCESSENTRY32W, TH32CS_SNAPPROCESS, TH32CS_SNAPTHREAD,
@@ -148,9 +160,17 @@ mod platform {
         let exe = Path::new(&path).file_name()?.to_str()?.to_owned();
         let name = Path::new(&exe).file_stem()?.to_str()?.to_owned();
         let ticks = (u64::from(created.dwHighDateTime) << 32) | u64::from(created.dwLowDateTime);
+        // A package full name fits in PACKAGE_FULL_NAME_MAX_LENGTH plus its terminator.
+        let mut package = [0u16; 128];
+        let mut package_len = package.len() as u32;
+        let package_name = (unsafe { GetPackageFullName(handle.0, &mut package_len, package.as_mut_ptr()) } == 0)
+            .then(|| String::from_utf16_lossy(&package[..package_len.saturating_sub(1) as usize]));
         Some(ProcessInfo {
             pid,
             parent_pid: 0,
+            installed_app: None,
+            background: false,
+            package_name,
             name,
             exe,
             path,
@@ -200,12 +220,29 @@ mod platform {
         let mut items = Vec::new();
         let mut metadata = HashMap::new();
         let hidden_roots = windows_component_roots();
+        let background_roots: Vec<_> = ["CommonProgramFiles", "CommonProgramFiles(x86)"]
+            .into_iter()
+            .filter_map(|key| std::env::var(key).ok())
+            .map(|path| format!("{}/microsoft shared", windows_apps::normalized(&path)))
+            .chain(std::env::var("ProgramData").ok().map(|path| {
+                format!("{}/microsoft/windows defender", windows_apps::normalized(&path))
+            }))
+            .collect();
+        let installed_apps = windows_apps::installed_apps();
         loop {
             if let Some(mut info) = query_process(entry.th32ProcessID)
                 .filter(|process| !is_windows_component(&process.path, &hidden_roots))
             {
                 info.parent_pid = entry.th32ParentProcessID;
                 info.thread_count = entry.cntThreads;
+                let path = windows_apps::normalized(&info.path);
+                let mut session = 0;
+                info.background = (unsafe { ProcessIdToSessionId(info.pid, &mut session) } != 0 && session == 0)
+                    || is_windows_component(&path, &background_roots)
+                    || (path.contains("/microsoft visual studio/") && path.contains("/vc/tools/"));
+                info.installed_app = installed_apps.iter()
+                    .find(|app| Path::new(&path).starts_with(Path::new(&app.root)))
+                    .cloned();
                 let (name, icon) = metadata
                     .entry(info.path.to_lowercase())
                     .or_insert_with(|| crate::program_files::read(Path::new(&info.path)));

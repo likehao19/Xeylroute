@@ -55,7 +55,8 @@ test('macOS .app bundle groups main executable with nested Framework helper apps
 test('Tencent Meeting groups known helpers under the main executable of each installation', () => {
   const root = 'E:/App/Tencent/WeMeet';
   const apps = groupRunningApps([
-    process(1, `${root}/3.49.3.407/WMExternal.exe`, '腾讯会议'),
+    { ...process(1, `${root}/3.49.3.407/WMExternal.exe`, '腾讯会议'),
+      installedApp: { root: `${root.toLowerCase()}/3.49.3.407`, name: '腾讯会议', primaryPath: null } },
     process(2, `${root}/wemeetapp.exe`, '腾讯会议'),
     process(3, `${root}/3.49.3.407/XnnExternal.exe`, '腾讯会议'),
     process(4, `${root}/3.49.3.407/WeMeetCrashHandler.exe`, '腾讯会议'),
@@ -102,4 +103,37 @@ test('Windows applets and crash reporters follow their verified host without mer
   assert.deepEqual(apps.find(app => app.pid === 1).members.map(item => item.pid).sort(), [1, 2, 3, 4]);
   assert.deepEqual(apps.find(app => app.pid === 5).members.map(item => item.pid).sort(), [5, 6, 7, 8]);
   assert.deepEqual(apps.filter(app => app.instances === 1).map(app => app.pid).sort((a, b) => a - b), [9, 10, 11]);
+});
+
+test('installed applications use their own install root and keep background executables accessible', () => {
+  const root = 'e:/apps/wxwork';
+  const registration = { root, name: '企业微信', primaryPath: `${root}/wxwork.exe` };
+  const main = { ...process(1, `${root}/WXWork.exe`), installedApp: registration, startedAt: '1001' };
+  const drive = { ...process(2, 'C:/Users/dev/AppData/Roaming/Tencent/WXWork/WXDrive_x64/16.20/WXDrive_x64.exe'), parentPid: 1, startedAt: '1002' };
+  const service = { ...process(3, `${root}/service.exe`), installedApp: registration, background: true };
+  const otherRoot = 'd:/apps/wxwork';
+  const separate = { ...process(4, `${otherRoot}/WXWork.exe`), installedApp: { ...registration, root: otherRoot, primaryPath: null } };
+  const background = { ...process(5, 'C:/Apps/Office/Notification.exe'), background: true };
+  const apps = groupRunningApps([drive, service, separate, background, main]);
+  assert.equal(apps.length, 3);
+  const wxwork = apps.find(app => app.pid === 1);
+  assert.equal(wxwork.name, '企业微信');
+  assert.equal(wxwork.background, false);
+  assert.deepEqual(wxwork.members.map(member => member.pid).sort(), [1, 2, 3]);
+  assert.equal(apps.find(app => app.pid === 5).background, true);
+  const reporter = { ...process(6, `${root}/crashpad_handler.exe`), installedApp: registration };
+  assert.equal(groupRunningApps([reporter, service])[0].exe, 'service.exe');
+});
+
+test('Windows package identity groups helpers and identifies system widget packages with custom paths', () => {
+  const packageName = 'Microsoft.WidgetsPlatformRuntime_1.0.0.0_x64__test';
+  const apps = groupRunningApps([
+    { ...process(1, 'D:/Custom/WidgetService.exe'), packageName },
+    { ...process(2, 'D:/Custom/helpers/PluginHost.exe'), packageName },
+    process(3, 'D:/Dev/node.exe'),
+  ]);
+  assert.equal(apps.length, 2);
+  assert.equal(apps.find(app => app.pid === 1).background, true);
+  assert.equal(apps.find(app => app.pid === 1).instances, 2);
+  assert.equal(apps.find(app => app.pid === 3).background, false);
 });
