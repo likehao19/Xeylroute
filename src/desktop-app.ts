@@ -1125,6 +1125,10 @@ export function mountDesktopApp(shell: ShellController): void {
   function renderConnect(): void {
     renderDesktopBanner();
     const realNodes = allSelectableNodes();
+    const hasNodes = realNodes.length > 0;
+    $('homeDefaultExit').hidden = !hasNodes;
+    $('homeNodesEmpty').hidden = hasNodes;
+    $('homeQuickNodes').hidden = !hasNodes;
     const activeExit = activeGlobalExit();
     const activeNodeObj = realNodes.find(n => n.name === activeExit);
     const autoNow = liveCore?.proxies?.proxies?.AUTO?.now;
@@ -1163,7 +1167,7 @@ export function mountDesktopApp(shell: ShellController): void {
       globalFailure ? '全局出口探测失败，请重新选择节点' : '',
     ].filter(Boolean).join(' · ');
     $('chartModeBadge').textContent = `${{ rule: '规则', global: '全局', direct: '直连' }[currentMode()]}模式 · ${captureSummary() || (liveStatus?.running ? '本地监听' : '未接管')}`;
-    $('homeAutoFoot').parentElement!.hidden = !hasAutoExit();
+    $('homeAutoFoot').parentElement!.hidden = !hasNodes || !hasAutoExit();
     $('homeAutoFoot').textContent = activeExit === 'AUTO'
       ? `已启用 AUTO 智能优选${autoNow ? ` · 当前 ${autoNow}` : ''}`
       : `自动优选（AUTO）${autoNow ? `推荐：${autoNow}` : '可用'}`;
@@ -1187,7 +1191,7 @@ export function mountDesktopApp(shell: ShellController): void {
           <span class="cp-node-ms ${d.cls}">${esc(d.text)}${d.raw !== undefined ? '<small>ms</small>' : ''}</span>
         </button>
       `;
-    }).join('') || `<div style="grid-column:1/-1;text-align:center;padding:24px;color:var(--muted)">${realNodes.length ? '没有匹配的节点' : '暂无可用代理节点'}</div>`;
+    }).join('') || `<div style="grid-column:1/-1;text-align:center;padding:24px;color:var(--muted)">没有匹配的节点</div>`;
 
     // Right App Exits (real top 4 grouped apps)
     const ruleMap = programPathExits();
