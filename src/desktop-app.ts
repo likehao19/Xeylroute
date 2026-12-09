@@ -1111,14 +1111,27 @@ export function mountDesktopApp(shell: ShellController): void {
     return exits;
   }
 
-  function appExitLabel(paths: string[], rules: Map<string, string>): string {
+  function appRulePaths(app: GroupedRunningApp): string[] {
+    const paths = new Map(app.paths.map(path => [programRuleKey(path), path]));
+    for (const line of liveProfile?.rules || []) {
+      const [kind, target] = line.split(',', 2);
+      if (kind !== 'PROCESS-PATH' || !target) continue;
+      const key = programRuleKey(target.trim());
+      if (!paths.has(key) && liveProfile?.programRuleOwners?.[key] === app.appKey) {
+        paths.set(key, target.trim());
+      }
+    }
+    return [...paths.values()];
+  }
+
+  function appExitLabel(paths: string[], rules: Map<string, string>, primaryPath?: string): string {
     const values = paths.map(path => rules.get(programRuleKey(path)));
     const exit = values[0];
     if (!exit) return values.some(Boolean) ? '多项规则' : '按分流规则';
     const isNode = liveProfile?.nodePins?.[exit] || liveProfile?.nodes.some(n => n.name === exit);
     const label = isNode ? `指定节点：${exitDisplayLabel(exit)}` : exitDisplayLabel(exit);
     if (values.every(value => value === exit)) return label;
-    if (values.slice(1).every(value => !value)) return `${label}（主程序）`;
+    if (paths[0] === primaryPath && values.slice(1).every(value => !value)) return `${label}（主程序）`;
     return '多项规则';
   }
 
@@ -1198,9 +1211,10 @@ export function mountDesktopApp(shell: ShellController): void {
     const topApps = liveApps.filter(app => !app.background && (!q || [app.name, ...app.paths].some(value => value.toLowerCase().includes(q)))).slice(0, 4);
     $('homeAppExits').innerHTML = topApps.length
       ? topApps.map(app => {
-          const exits = new Set(app.paths.map(p => ruleMap.get(programRuleKey(p)) || ''));
+          const paths = appRulePaths(app);
+          const exits = new Set(paths.map(p => ruleMap.get(programRuleKey(p)) || ''));
           const val = exits.size === 1 ? [...exits][0] : null;
-          const label = appExitLabel(app.paths, ruleMap);
+          const label = appExitLabel(paths, ruleMap, app.primaryPath);
           return `
             <div class="mac-row">
               <div class="mac-row-left">
@@ -1901,7 +1915,7 @@ rules:
     const renderRows = (items: RunningProcess[]) => items.map(item => {
           const isApp = procScanType === 'app';
           const appItem = isApp ? (item as GroupedRunningApp) : null;
-          const paths = appItem ? appItem.paths : [item.path];
+          const paths = appItem ? appRulePaths(appItem) : [item.path];
           const assignedExits = new Set(paths.map(p => pathRules.get(programRuleKey(p)) || ''));
           const assigned = assignedExits.size === 1 ? [...assignedExits][0] : null;
           const groupTag = assigned && groupNamesSet.has(assigned) ? assigned : '未分组';
@@ -1921,7 +1935,7 @@ rules:
                 <span class="pill" title="${esc(groupTag)}">${esc(groupTag)}</span>
                 ${macPopupBtnHtml({
                   value: assigned,
-                  label: appExitLabel(paths, pathRules),
+                  label: appExitLabel(paths, pathRules, appItem?.primaryPath),
                   width: 132,
                   popupKind: isApp ? 'app-exit' : 'process-exit',
                   popupKey: item.path,
@@ -2811,7 +2825,9 @@ rules:
       }
       // Include saved helpers even when they have exited since the assignment was made.
       if (app) {
-        const candidates = [...new Set([...paths, ...savedPaths])].map(path => ({ path, name: '', exe: '' }));
+        paths = appRulePaths(app);
+        const legacy = [...savedPaths].filter(path => !liveProfile?.programRuleOwners?.[programRuleKey(path)]);
+        const candidates = [...new Set([...paths, ...legacy])].map(path => ({ path, name: '', exe: '' }));
         const savedApp = groupRunningApps(candidates).find(group => group.paths.includes(pathKey));
         if (savedApp) paths = [...new Set([...paths, ...savedApp.paths])];
       }
@@ -2820,35 +2836,37 @@ rules:
       if (!paths.length) return;
     }
     const save = (targets: string[]) => commitProfileEdit(
-      exit ? { kind: 'programRules', targets, exit } : { kind: 'clearProgramRules', targets },
+      exit ? { kind: 'programRules', targets, exit, appKey: app?.appKey } : { kind: 'clearProgramRules', targets },
       exit ? `程序出口已设为 ${exitDisplayLabel(exit)}` : '已清除单独出口，恢复按分流规则',
       scope,
     );
-    if (paths.length === 1 || !app) {
+    if (!app || (paths.length === 1 && paths[0] === app.primaryPath)) {
       await save(paths);
       return;
     }
     const pathRow = (path: string, idx: number) => `
       <label class="sheet-picker-row">
-        <span class="mac-check"><input type="checkbox" class="ap-path-chk" data-path-idx="${idx}" ${!exit || path === app.path ? 'checked' : ''}></span>
+        <span class="mac-check"><input type="checkbox" class="ap-path-chk" data-path-idx="${idx}" ${!exit || path === app.primaryPath ? 'checked' : ''}></span>
         <span class="picker-meta"><strong>${esc(path.split(/[\\/]/).at(-1) || path)}</strong>
           <small title="${esc(path)}">${esc(path)}</small></span>
       </label>`;
-    const primary = paths.indexOf(app.path);
+    const primary = paths.findIndex(path => path === app.primaryPath);
     const helpers = paths.map((path, idx) => idx !== primary ? pathRow(path, idx) : '').join('');
     openSheet({
       title: `${exit ? '设置软件出口' : '恢复按分流规则'} · ${app.name}`,
-      subtitle: exit ? `默认只选择主程序，可另外勾选辅助程序 · 出口：${exitDisplayLabel(exit)}` : `将清除已勾选的程序规则（共 ${paths.length} 条可选），恢复后按其余规则处理。`,
+      subtitle: exit
+        ? (primary >= 0 ? '已选中主程序，可另外勾选辅助程序。' : '请选择要设置出口的可执行文件。')
+        : `将清除已勾选的程序规则（共 ${paths.length} 条可选），恢复后按其余规则处理。`,
       iconHtml: renderProgramIcon(app.icon, app.name),
       size: 'wide',
-      bodyHtml: `<div class="sheet-picker" style="max-height:240px">
+      bodyHtml: `${exit ? `<p class="sheet-hint">${esc(exitDisplayLabel(exit))}</p>` : ''}<div class="sheet-picker" style="max-height:240px">
         ${primary >= 0 ? pathRow(paths[primary], primary) : ''}
-        <details class="rule-app-group" ${primary < 0 ? 'open' : ''}>
-          <summary>辅助程序（${paths.length - Number(primary >= 0)}）</summary>${helpers}</details>
+        ${primary < 0 ? helpers : helpers ? `<details class="rule-app-group">
+          <summary>辅助程序（${paths.length - 1}）</summary>${helpers}</details>` : ''}
       </div>`,
       actionsHtml: `
         <button type="button" class="glass-btn-soft" id="sheetCancel">取消</button>
-        <button type="button" class="glass-btn-primary compact" id="apSave">${exit ? '应用规则' : '恢复默认'}</button>
+        <button type="button" class="glass-btn-primary compact" id="apSave" ${exit && primary < 0 ? 'disabled' : ''}>${exit ? '应用规则' : '恢复默认'}</button>
       `,
     });
     $('sheetCancel').onclick = closeSheet;

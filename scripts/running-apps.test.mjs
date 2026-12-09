@@ -137,3 +137,18 @@ test('Windows package identity groups helpers and identifies system widget packa
   assert.equal(apps.find(app => app.pid === 1).instances, 2);
   assert.equal(apps.find(app => app.pid === 3).background, false);
 });
+
+test('an install without a known launcher does not nominate its most common helper for routing', () => {
+  const root = 'c:/apps/demo';
+  const installedApp = { root, name: 'Demo', primaryPath: null };
+  const main = { ...process(1, `${root}/Demo.exe`), installedApp };
+  const helper = { ...process(2, `${root}/Helper.exe`), installedApp };
+  const helpers = [helper, { ...helper, pid: 3 }];
+  const [uncertain] = groupRunningApps([main, ...helpers]);
+  assert.equal(uncertain.exe, 'Helper.exe');
+  assert.equal(uncertain.primaryPath, undefined);
+  const launcher = { ...installedApp, primaryPath: `${root}/demo.exe` };
+  const [confirmed] = groupRunningApps([main, ...helpers].map(item => ({ ...item, installedApp: launcher })));
+  assert.equal(confirmed.primaryPath, main.path);
+  assert.equal(confirmed.appKey, uncertain.appKey);
+});

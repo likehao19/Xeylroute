@@ -85,6 +85,7 @@ export type ProfileSummary = {
   nodePins?: Record<string, string>;
   nodes: ProfileNode[];
   processRules?: ProfileProcessRule[];
+  programRuleOwners?: Record<string, string> | null;
   tunScope: TunScope;
   tunGroups: string[];
   tunTargets: Record<string, 'on' | 'off'>;
@@ -192,6 +193,8 @@ export type RunningProcess = {
 export type ProcessInstance = Pick<RunningProcess, 'pid' | 'startedAt' | 'path'>;
 
 export type GroupedRunningApp = RunningProcess & {
+  appKey: string;
+  primaryPath: string | undefined;
   members: RunningProcess[];
   paths: string[];
   instances: number;
@@ -231,7 +234,7 @@ export type ProfileEdit =
   | { kind: 'sharedRule'; expected?: string; conditions?: RuleConditions; exit?: string }
   | { kind: 'matchRule'; index?: number; expected?: string; conditions: RuleConditions; exit: string }
   | { kind: 'addProgramMatches'; targets: string[]; conditions: RuleConditions; exit: string; shared: boolean }
-  | { kind: 'programRules'; targets: string[]; exit: string }
+  | { kind: 'programRules'; targets: string[]; exit: string; appKey?: string }
   | { kind: 'processInstanceRule'; instance: ProcessInstance; exit: string | null }
   | { kind: 'clearProgramRules'; targets: string[] }
   | { kind: 'batchRules'; action: 'enable' | 'disable' | 'delete'; rules: { index: number; expected: string }[] }

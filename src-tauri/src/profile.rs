@@ -5,6 +5,7 @@ use serde::Deserialize;
 use serde_json::{json, Value};
 
 const BUILT_INS: &[&str] = &["DIRECT", "REJECT", "REJECT-DROP", "PASS", "COMPATIBLE"];
+const PROGRAM_RULE_OWNERS: &str = "routepilot-program-rule-owners";
 const SCOPED_FIELDS: &[&str] = &[
     "rules",
     "routepilot-rule-order",
@@ -15,6 +16,7 @@ const SCOPED_FIELDS: &[&str] = &[
     "routepilot-independent-exits",
     "routepilot-tun-groups",
     "routepilot-tun-targets",
+    PROGRAM_RULE_OWNERS,
 ];
 
 pub fn tun_scope(profile: &Value) -> &str {
@@ -266,6 +268,8 @@ pub enum Edit {
     ProgramRules {
         targets: Vec<String>,
         exit: String,
+        #[serde(default, rename = "appKey")]
+        app_key: Option<String>,
     },
     ProcessInstanceRule {
         instance: crate::processes::ProcessInstance,
@@ -514,6 +518,7 @@ pub fn runtime_profile(profile: &Value) -> Value {
         map.remove("routepilot-tun-scope");
         map.remove("routepilot-tun-groups");
         map.remove("routepilot-tun-targets");
+        map.remove(PROGRAM_RULE_OWNERS);
     }
     let providers: Vec<_> = profile["proxy-providers"]
         .as_object()
@@ -766,6 +771,7 @@ pub fn summary(profile: &Value) -> Value {
         "tunGroups": profile.get("routepilot-tun-groups").cloned().unwrap_or_else(|| json!([])),
         "tunTargets": profile.get("routepilot-tun-targets").cloned().unwrap_or_else(|| json!({})),
         "processRules":process_rules,
+        "programRuleOwners":profile.get(PROGRAM_RULE_OWNERS),
         "nodes":entries(profile,"proxies").map(|item|json!({"name":item.get("name"),"type":item.get("type")})).collect::<Vec<_>>(),
         "ruleExits":entries(profile,"rules").map(|item|item.as_str().and_then(rule_exit)).collect::<Vec<_>>()
     })
@@ -899,7 +905,7 @@ pub fn edit(profile: &mut Value, mutation: Edit) -> Result<(), String> {
                 return Err("请选择 1 到 250 个可执行文件".into());
             }
             if !shared && conditions.target.is_empty() && conditions.port.is_empty() {
-                return edit(profile, Edit::ProgramRules { targets, exit });
+                return edit(profile, Edit::ProgramRules { targets, exit, app_key: None });
             }
             let mut candidate = profile.clone();
             for program in targets {
@@ -1120,7 +1126,7 @@ pub fn edit(profile: &mut Value, mutation: Edit) -> Result<(), String> {
                 )?;
             }
         }
-        Edit::ProgramRules { targets, exit } => {
+        Edit::ProgramRules { targets, exit, app_key } => {
             if targets.is_empty() || targets.len() > 250 {
                 return Err("请选择 1 到 250 个软件。".into());
             }
@@ -1145,6 +1151,12 @@ pub fn edit(profile: &mut Value, mutation: Edit) -> Result<(), String> {
                         exit: exit.clone(),
                     },
                 )?;
+                if let Some(key) = &app_key {
+                    if !next[PROGRAM_RULE_OWNERS].is_object() {
+                        next[PROGRAM_RULE_OWNERS] = json!({});
+                    }
+                    next[PROGRAM_RULE_OWNERS][normalized] = json!(key);
+                }
             }
             *profile = next;
         }
@@ -1398,12 +1410,45 @@ pub fn edit(profile: &mut Value, mutation: Edit) -> Result<(), String> {
             }
         }
     }
+    if profile[PROGRAM_RULE_OWNERS].is_object() {
+        let paths: std::collections::HashSet<_> = entries(profile, "rules")
+            .filter_map(Value::as_str)
+            .filter_map(|line| line.strip_prefix("PROCESS-PATH,")?.split_once(','))
+            .map(|(path, _)| program_path_key(path.trim()))
+            .collect();
+        if let Some(owners) = profile[PROGRAM_RULE_OWNERS].as_object_mut() {
+            owners.retain(|path, _| paths.contains(path));
+        }
+    }
     Ok(())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn app_rule_ownership_survives_reload_and_is_scoped_until_the_rule_is_removed() {
+        let target = if cfg!(windows) { r"C:\Users\Test\AppData\Roaming\Demo\helper.exe" } else { "/home/test/demo/helper" };
+        let path_key = program_path_key(target);
+        let app_key = "demo-installation";
+        let mut profile = json!({"rules":["MATCH,DIRECT"], "proxy-providers":{
+            "A":{"type":"inline","payload":[]}, "B":{"type":"inline","payload":[]}
+        }});
+        select_subscription(&mut profile, Some("A".into())).unwrap();
+        edit_active(&mut profile, Edit::ProgramRules {
+            targets: vec![target.into()], exit: "REJECT".into(), app_key: Some(app_key.into()),
+        }).unwrap();
+        profile = serde_json::from_str(&profile.to_string()).unwrap();
+        assert_eq!(summary(&profile)["programRuleOwners"][&path_key], app_key);
+        assert!(effective_config(&profile).get(PROGRAM_RULE_OWNERS).is_none());
+        select_subscription(&mut profile, Some("B".into())).unwrap();
+        assert!(summary(&profile)["programRuleOwners"].is_null());
+        select_subscription(&mut profile, Some("A".into())).unwrap();
+        edit_active(&mut profile, Edit::ClearProgramRules { targets: vec![target.into()] }).unwrap();
+        assert_eq!(summary(&profile)["programRuleOwners"], json!({}));
+        assert!(!summary(&profile)["rules"].as_array().unwrap().iter().any(|line| line.as_str().unwrap().contains(target)));
+    }
 
     #[test]
     fn selected_tun_uses_enabled_rules_groups_and_program_overrides() {

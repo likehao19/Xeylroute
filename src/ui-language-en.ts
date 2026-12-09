@@ -480,6 +480,8 @@ IP 地址或网段|IP address or range
 已清除本次运行的规则|Rule for this run cleared
 已清除单独出口，恢复按分流规则|Dedicated exit cleared. Routing rules apply again.
 设置软件出口|Set app exit
+已选中主程序，可另外勾选辅助程序。|The main executable is selected. You can also select helpers.
+请选择要设置出口的可执行文件。|Select the executables that should use this exit.
 恢复按分流规则|Use routing rules again
 应用规则|Apply rules
 恢复默认|Restore defaults

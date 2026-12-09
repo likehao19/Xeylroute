@@ -14,11 +14,12 @@ function macosBundleRoot(normalizedPath) {
 /** @param {string} path */
 function windowsAppOwner(path) {
   const meeting = path.match(/^([a-z]:(?:\/[^/]+)*\/wemeet)\/(?:wemeetapp|(?:\d+(?:\.\d+)+\/)?(?:wmexternal|xnnexternal|wemeetcrashhandler))\.exe$/);
-  if (meeting) return { key: `${meeting[1]}/wemeetapp.exe`, rank: 0 };
+  if (meeting) return { key: `${meeting[1]}/wemeetapp.exe`, rank: 0, primary: path.endsWith('/wemeetapp.exe') };
 
   const cargo = path.match(/^([a-z]:(?:\/[^/]+)*)\/(\.cargo\/bin|\.rustup\/toolchains\/[^/]+\/bin)\/cargo\.exe$/);
   if (cargo) {
-    return { key: `${cargo[1]}/.cargo/bin/cargo.exe`, rank: cargo[2] === '.cargo/bin' ? 1 : 0 };
+    const primary = cargo[2] !== '.cargo/bin';
+    return { key: `${cargo[1]}/.cargo/bin/cargo.exe`, rank: primary ? 0 : 1, primary };
   }
 }
 
@@ -134,10 +135,15 @@ export function groupRunningApps(processes) {
     const primary = group[0].members[0];
     const members = group.flatMap(entry => entry.members);
     const installedApp = group.find(entry => entry.installedApp?.root === owner)?.installedApp;
+    const primaryCandidates = group.filter(entry => entry.windowsOwner?.primary
+      || (!entry.windowsOwner && entry.path === owner)
+      || entry.path === entry.installedApp?.primaryPath
+      || (entry.macBundle && primaryRank(entry.path, entry.macBundle) === 0));
+    const primaryPath = primaryCandidates.length === 1 ? primaryCandidates[0].members[0].path : undefined;
     const background = members.every(member => member.background === true)
       || /^package:(?:microsoft\.(?:widgetsplatformruntime|startexperiencesapp)|microsoftwindows\.client\.webexperience)_/.test(owner)
       || (!installedApp && group.every(entry => crashReporter.test(entry.stem)));
-    return { ...primary, name: installedApp?.name || primary.name, members, background,
+    return { ...primary, name: installedApp?.name || primary.name, appKey: owner, primaryPath, members, background,
       paths: group.map(entry => entry.members[0].path), instances: members.length };
   }).sort((a, b) => {
     const first = a.name.toLowerCase();
