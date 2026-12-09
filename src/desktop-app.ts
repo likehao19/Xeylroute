@@ -1909,12 +1909,7 @@ rules:
     const matchQuery = (item: RunningProcess) =>
       !q || [item.name, item.exe, item.path, String(item.pid)].some(v => v.toLowerCase().includes(q));
 
-    const rows = procScanType === 'app'
-      ? liveApps.filter(app => matchQuery(app) || app.members.some(matchQuery))
-      : liveProcesses.filter(matchQuery);
-
     const pane = $('splitProcsPane');
-    const backgroundOpen = pane.querySelector('#backgroundApps[open]') !== null;
     const renderRows = (items: RunningProcess[]) => items.map(item => {
           const isApp = procScanType === 'app';
           const appItem = isApp ? (item as GroupedRunningApp) : null;
@@ -1960,16 +1955,41 @@ rules:
             </div>
           `;
         }).join('');
-    const background = procScanType === 'app' ? rows.filter(item => item.background) : [];
-    const visibleApps = procScanType === 'app' ? rows.filter(item => !item.background) : rows;
+    if (procScanType === 'process') {
+      const processes = liveProcesses.filter(matchQuery);
+      pane.innerHTML = processes.length
+        ? `<div class="mac-card flush">${renderRows(processes)}</div>`
+        : '<div class="mac-card rule-empty">没有匹配的运行程序</div>';
+      return;
+    }
+
+    const apps = liveApps.filter(app => matchQuery(app) || app.members.some(matchQuery));
+    const installed: GroupedRunningApp[] = [];
+    const other: GroupedRunningApp[] = [];
+    const background: GroupedRunningApp[] = [];
+    for (const app of apps) {
+      if (app.background) background.push(app);
+      else if (app.installedApp || app.appKey.startsWith('package:') || app.appKey.endsWith('.app/')) installed.push(app);
+      else other.push(app);
+    }
+    const renderSection = (id: string, label: string, items: GroupedRunningApp[]) => {
+      if (!items.length) return '';
+      const wasOpen = pane.querySelector(`#${id}[open]:not([data-search-open])`) !== null;
+      return `
+        <details class="mac-card flush rule-app-group" id="${id}" ${q || wasOpen ? 'open' : ''} ${q && !wasOpen ? 'data-search-open' : ''}>
+          <summary><span>${label}</span> <small>${items.length}</small></summary>
+          ${renderRows(items)}
+        </details>`;
+    };
     pane.innerHTML = `
-      ${visibleApps.length ? `<div class="mac-card flush">${renderRows(visibleApps)}</div>` : ''}
-      ${background.length ? `
-        <details class="mac-card flush rule-app-group" id="backgroundApps" ${q || backgroundOpen ? 'open' : ''}>
-          <summary><span>后台组件</span> <small>${background.length}</small></summary>
-          ${renderRows(background)}
-        </details>` : ''}
-      ${!rows.length ? '<div class="mac-card rule-empty">没有匹配的运行程序</div>' : ''}
+      ${installed.length ? `
+        <div class="mac-card flush">
+          <h3 class="running-apps-heading">已安装应用 <small>${installed.length}</small></h3>
+          ${renderRows(installed)}
+        </div>` : ''}
+      ${renderSection('otherRunningApps', '其他运行程序', other)}
+      ${renderSection('backgroundApps', '后台组件', background)}
+      ${!apps.length ? '<div class="mac-card rule-empty">没有匹配的运行程序</div>' : ''}
     `;
   }
 

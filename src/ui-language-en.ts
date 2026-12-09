@@ -55,6 +55,8 @@ TUN 接管范围|TUN scope
 按软件|Apps
 按进程|By process
 后台组件|Background components
+已安装应用|Installed apps
+其他运行程序|Other running programs
 测试域名|Test domain
 例如 github.com|e.g. github.com
 仅测试域名|Domain only
