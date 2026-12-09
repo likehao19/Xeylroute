@@ -86,6 +86,7 @@ type NetworkControlAction = {
 
 const INTERNAL_SPEED_GROUP = 'RoutePilot.Internal.SpeedTest';
 const HIDDEN_NODES = new Set(['GLOBAL', 'PASS', 'PASS-RULE', 'COMPATIBLE', 'REJECT-DROP', INTERNAL_SPEED_GROUP]);
+const ADVANCED_EXITS = new Set(['PASS', 'REJECT-DROP', 'COMPATIBLE']);
 const POLICY_CARDS: { name: string; type: string; tone: string }[] = [
   { name: 'AUTO', type: '自动优选', tone: 'blue' },
   { name: 'DIRECT', type: '直连', tone: 'green' },
@@ -1286,7 +1287,9 @@ export function mountDesktopApp(shell: ShellController): void {
     if (!name || name === 'GLOBAL') return '跟随首页节点';
     if (name === 'DIRECT') return 'DIRECT · 直连';
     if (name === 'REJECT') return 'REJECT · 阻断';
-    if (name === 'PASS') return '跟随其余规则';
+    if (name === 'PASS') return 'PASS · 继续匹配后续规则';
+    if (name === 'REJECT-DROP') return 'REJECT-DROP · 静默丢弃';
+    if (name === 'COMPATIBLE') return 'COMPATIBLE · 兼容直连';
     if (name === 'AUTO') {
       const now = liveCore?.proxies?.proxies?.AUTO?.now;
       return now ? `AUTO (${now})` : 'AUTO · 自动优选';
@@ -2804,10 +2807,9 @@ rules:
     const scope = liveProfile?.subscriptionScope ?? '';
     const index = findInstanceRule(instance);
     const selected = liveProfile?.ruleExits?.[index] || '';
-    const items = buildExitPopupItems();
-    if (index >= 0) items.unshift({ value: '', label: '清除本次规则' }, { sep: true });
     const { pid, startedAt, path } = instance;
-    openMacMenu(trigger, items, selected, exit => {
+    openProgramExitMenu(trigger, selected, index >= 0 ? '清除本次规则' : '无本次设置', exit => {
+      if (!exit && index < 0) return;
       void commitProfileEdit({ kind: 'processInstanceRule', instance: { pid, startedAt, path }, exit: exit || null },
         exit ? `PID ${pid} 本次运行出口已设为 ${exitDisplayLabel(exit)}` : '已清除本次运行的规则', scope);
     });
@@ -2952,9 +2954,10 @@ rules:
   /* =========================================================================
      Pop-Up Menu Builders & Event Wiring
      ========================================================================= */
-  function buildExitPopupItems(pins = editorNodePins()): PopupMenuItem[] {
+  function buildExitPopupItems(pins = editorNodePins(), includeAdvanced = true): PopupMenuItem[] {
     const groupNames = new Set((liveProfile?.groups || []).map(g => g.name));
-    const exits = [...new Set(['GLOBAL', ...(liveProfile?.exits || ['DIRECT', 'REJECT']), ...pins.keys()])];
+    const exits = [...new Set(['GLOBAL', ...(liveProfile?.exits || ['DIRECT', 'REJECT']), ...pins.keys()])]
+      .filter(exit => includeAdvanced || !ADVANCED_EXITS.has(exit));
     const builtins = exits.filter(x => ['GLOBAL', 'AUTO', 'DIRECT', 'REJECT', 'PASS'].includes(x));
     const groups = exits.filter(x => groupNames.has(x) && !builtins.includes(x));
     const nodes = exits.filter(x => !builtins.includes(x) && !groups.includes(x));
@@ -2972,6 +2975,13 @@ rules:
       items.push(...nodes.map(n => ({ value: n, label: pins.get(n) || n })));
     }
     return items;
+  }
+
+  function openProgramExitMenu(trigger: HTMLElement, selected: string | null, resetLabel: string, onSelect: (exit: string) => void): void {
+    const items: PopupMenuItem[] = [{ value: '', label: resetLabel }, { sep: true }, ...buildExitPopupItems(undefined, false)];
+    const advanced = [...ADVANCED_EXITS].filter(exit => liveProfile?.exits.includes(exit))
+      .map(exit => ({ value: exit, label: exitDisplayLabel(exit) }));
+    openMacMenu(trigger, items, selected, onSelect, { label: '高级策略', items: advanced });
   }
 
   shell.onViewChange(view => {
@@ -3202,8 +3212,7 @@ rules:
       }
 
       if (kind === 'app-exit' || kind === 'process-exit') {
-        const items: PopupMenuItem[] = [{ value: '', label: '按分流规则（无单独设置）' }, { sep: true }, ...buildExitPopupItems()];
-        openMacMenu(popTrigger, items, popTrigger.dataset.popupVal ?? null, nextVal => {
+        openProgramExitMenu(popTrigger, popTrigger.dataset.popupVal ?? null, '按分流规则（无单独设置）', nextVal => {
           void assignAppExit(key, nextVal, kind === 'app-exit');
         });
         return;

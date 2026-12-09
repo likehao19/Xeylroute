@@ -105,6 +105,7 @@ export function openMacMenu(
   items: PopupMenuItem[],
   selectedValue: string | null,
   onSelect: (value: string, label: string) => void,
+  more?: { label: string; items: PopupMenuItem[] },
 ): void {
   const pop = $('macMenuPopover');
   if (activePopupCtx?.trigger === trigger && pop.classList.contains('open')) {
@@ -113,7 +114,7 @@ export function openMacMenu(
   }
   closeMacMenu();
   trigger.setAttribute('aria-expanded', 'true');
-  pop.innerHTML = items.map((item, idx) => {
+  const renderItem = (item: PopupMenuItem, idx: number) => {
     if (item.sep) return '<div class="mac-menu-sep"></div>';
     const sel = item.value === selectedValue;
     return `
@@ -123,13 +124,29 @@ export function openMacMenu(
         ${item.meta ? `<span class="mac-menu-meta">${esc(item.meta)}</span>` : ''}
       </button>
     `;
-  }).join('');
-
+  };
+  const moreItems = more?.items ?? [];
+  const expanded = moreItems.some(item => !item.sep && item.value === selectedValue);
+  pop.innerHTML = items.map(renderItem).join('') + (more && moreItems.length ? `
+    <div class="mac-menu-sep"></div>
+    <button type="button" class="mac-menu-item" role="menuitem" data-menu-more
+      aria-expanded="${expanded}" aria-controls="macMenuMoreItems">
+      <span class="mac-menu-check"></span><span class="mac-menu-item-text">${esc(more.label)}</span>
+    </button>
+    <div id="macMenuMoreItems" role="group" ${expanded ? '' : 'hidden'}>
+      ${moreItems.map((item, i) => renderItem(item, items.length + i)).join('')}
+    </div>` : '');
   const rect = trigger.getBoundingClientRect();
+  pop.classList.add('open');
+  positionMacMenu(pop, rect);
+  activePopupCtx = { trigger, items: [...items, ...moreItems], onSelect, anchorTop: rect.top };
+  (pop.querySelector<HTMLButtonElement>('.selected') ?? pop.querySelector('button'))?.focus({ preventScroll: true });
+}
+
+function positionMacMenu(pop: HTMLElement, rect: DOMRect): void {
   const matchTriggerWidth = rect.width >= 240;
   pop.style.minWidth = `${matchTriggerWidth ? Math.round(rect.width) : Math.max(186, Math.round(rect.width))}px`;
   pop.style.maxWidth = `${matchTriggerWidth ? Math.round(rect.width) : 280}px`;
-  pop.classList.add('open');
   const pw = pop.offsetWidth;
   const ph = pop.offsetHeight;
   let left = matchTriggerWidth ? rect.left : rect.right - pw;
@@ -143,8 +160,6 @@ export function openMacMenu(
   pop.style.transformOrigin = openBelow
     ? (matchTriggerWidth ? 'top center' : 'top right')
     : (matchTriggerWidth ? 'bottom center' : 'bottom right');
-  activePopupCtx = { trigger, items, onSelect, anchorTop: rect.top };
-  (pop.querySelector<HTMLButtonElement>('.selected') ?? pop.querySelector('button'))?.focus({ preventScroll: true });
 }
 
 function dismissMovedMenu(): void {
@@ -154,7 +169,7 @@ function dismissMovedMenu(): void {
 export function initMacMenuListener(): void {
   $('macMenuPopover').addEventListener('keydown', e => {
     if (!activePopupCtx) return;
-    const buttons = Array.from($('macMenuPopover').querySelectorAll('button'));
+    const buttons = Array.from($('macMenuPopover').querySelectorAll('button')).filter(button => !button.closest('[hidden]'));
     const index = buttons.indexOf(document.activeElement as HTMLButtonElement);
     if (e.key === 'Escape') {
       e.stopPropagation();
@@ -166,7 +181,16 @@ export function initMacMenuListener(): void {
     }
   });
   $('macMenuPopover').addEventListener('click', e => {
-    const btn = (e.target as HTMLElement).closest<HTMLElement>('[data-menu-idx]');
+    const target = e.target as HTMLElement;
+    const more = target.closest<HTMLElement>('[data-menu-more]');
+    if (more && activePopupCtx) {
+      const group = $('macMenuMoreItems');
+      group.hidden = !group.hidden;
+      more.setAttribute('aria-expanded', String(!group.hidden));
+      positionMacMenu($('macMenuPopover'), activePopupCtx.trigger.getBoundingClientRect());
+      return;
+    }
+    const btn = target.closest<HTMLElement>('[data-menu-idx]');
     if (!btn || !activePopupCtx) return;
     const item = activePopupCtx.items[Number(btn.dataset.menuIdx)];
     const cb = activePopupCtx.onSelect;

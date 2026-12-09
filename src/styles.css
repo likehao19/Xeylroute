@@ -1236,6 +1236,8 @@
       background: var(--inset-divider);
       margin: 4px 8px;
     }
+    [data-menu-more]::after { content: '›'; }
+    [data-menu-more][aria-expanded="true"]::after { transform: rotate(90deg); }
 
     /* Subtle Hairlined Micro Pill (Restrained, Zero Bootstrap Loudness) */
     .pill {

@@ -357,6 +357,11 @@ TCP 并发连接|Concurrent TCP connections
 DIRECT · 直连|DIRECT
 REJECT · 阻断|REJECT
 跟随其余规则|Follow the remaining rules
+PASS · 继续匹配后续规则|PASS · Continue matching rules
+REJECT-DROP · 静默丢弃|REJECT-DROP · Silently drop
+COMPATIBLE · 兼容直连|COMPATIBLE · Direct fallback
+高级策略|Advanced policies
+无本次设置|No rule for this run
 AUTO · 自动优选|AUTO · Automatic selection
 全部测延迟|Test all latencies
 全部站点测速|Test all websites
