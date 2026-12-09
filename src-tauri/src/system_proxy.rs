@@ -133,8 +133,9 @@ mod platform {
     pub const APPLY_MISMATCH_ERR: &str = "Windows did not apply the expected proxy settings";
 }
 
-#[cfg(target_os = "macos")]
-mod platform {
+#[cfg(any(target_os = "macos", test))]
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+mod macos {
     use super::*;
     use std::process::Command;
 
@@ -273,14 +274,6 @@ mod platform {
         // macOS sends non-HTTP traffic to the SOCKS entry, so it must name a port that speaks
         // SOCKS5. With only an HTTP listener the entry is switched off rather than pointed at a
         // port that would reject the handshake.
-        let socks = match socks {
-            Some(port) => local(port),
-            None => ServiceProxy {
-                enabled: false,
-                server: String::new(),
-                port: 0,
-            },
-        };
         ProxySettings {
             services: previous
                 .services
@@ -289,45 +282,84 @@ mod platform {
                     service: entry.service.clone(),
                     http: local(port),
                     https: local(port),
-                    socks: socks.clone(),
+                    socks: socks.map(local).unwrap_or_else(|| ServiceProxy {
+                        enabled: false,
+                        ..entry.socks.clone()
+                    }),
                 })
                 .collect(),
         }
     }
 
-    fn apply_one(service: &str, set_cmd: &str, state_cmd: &str, cfg: &ServiceProxy) -> Result<(), String> {
-        if cfg.enabled && !cfg.server.is_empty() && cfg.port > 0 {
+    fn apply_one(service: &str, set_cmd: &str, state_cmd: &str, current: &ServiceProxy, cfg: &ServiceProxy) -> Result<(), String> {
+        let replace_endpoint = (current.server != cfg.server || current.port != cfg.port)
+            && !cfg.server.is_empty() && cfg.port > 0;
+        if replace_endpoint {
             let port_str = cfg.port.to_string();
             networksetup(&[set_cmd, service, &cfg.server, &port_str])?;
-            networksetup(&[state_cmd, service, "on"])?;
-        } else {
-            networksetup(&[state_cmd, service, "off"])?;
+        }
+        if replace_endpoint || cfg.enabled != current.enabled {
+            networksetup(&[state_cmd, service, if cfg.enabled { "on" } else { "off" }])?;
         }
         Ok(())
     }
 
-    pub fn apply(settings: &ProxySettings) -> Result<(), String> {
-        for entry in &settings.services {
+    pub fn apply(current: &ProxySettings, settings: &ProxySettings) -> Result<(), String> {
+        for (before, entry) in current.services.iter().zip(&settings.services) {
             apply_one(
                 &entry.service,
                 "-setwebproxy",
                 "-setwebproxystate",
+                &before.http,
                 &entry.http,
             )?;
             apply_one(
                 &entry.service,
                 "-setsecurewebproxy",
                 "-setsecurewebproxystate",
+                &before.https,
                 &entry.https,
             )?;
             apply_one(
                 &entry.service,
                 "-setsocksfirewallproxy",
                 "-setsocksfirewallproxystate",
+                &before.socks,
                 &entry.socks,
             )?;
         }
         Ok(())
+    }
+
+    pub fn recover(current: &ProxySettings, previous: &ProxySettings, applied: &ProxySettings, replaced: Option<&ProxySettings>) -> ProxySettings {
+        fn service(current: &ServiceProxy, previous: &ServiceProxy, applied: &ServiceProxy, replaced: Option<&ServiceProxy>) -> ServiceProxy {
+            let endpoint = |proxy: &ServiceProxy| (proxy.server.clone(), proxy.port);
+            let known = endpoint(current) == endpoint(previous) || endpoint(current) == endpoint(applied)
+                || replaced.is_some_and(|proxy| endpoint(current) == endpoint(proxy));
+            if !known { return current.clone(); }
+            let (server, port) = if previous.server.is_empty() || previous.port == 0 {
+                // networksetup can disable a proxy without clearing its inactive endpoint.
+                endpoint(current)
+            } else {
+                recover_value(&endpoint(current), &endpoint(previous), &endpoint(applied), replaced.map(endpoint).as_ref())
+            };
+            ServiceProxy {
+                server, port,
+                enabled: recover_value(&current.enabled, &previous.enabled, &applied.enabled, replaced.map(|p| &p.enabled)),
+            }
+        }
+        let mut target = current.clone();
+        for entry in &mut target.services {
+            let find = |settings: &ProxySettings| settings.services.iter().position(|p| p.service == entry.service);
+            let (Some(prior), Some(next)) = (find(previous), find(applied)) else { continue; };
+            let prior = &previous.services[prior];
+            let next = &applied.services[next];
+            let old = replaced.and_then(|settings| find(settings).map(|i| &settings.services[i]));
+            entry.http = service(&entry.http, &prior.http, &next.http, old.map(|p| &p.http));
+            entry.https = service(&entry.https, &prior.https, &next.https, old.map(|p| &p.https));
+            entry.socks = service(&entry.socks, &prior.socks, &next.socks, old.map(|p| &p.socks));
+        }
+        target
     }
 
     pub const ALREADY_OWNED_ERR: &str =
@@ -335,16 +367,27 @@ mod platform {
     pub const APPLY_MISMATCH_ERR: &str = "macOS 未按预期应用系统代理设置。";
 }
 
-#[cfg(all(not(windows), not(target_os = "macos")))]
-mod platform {
+#[cfg(any(target_os = "linux", test))]
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+mod linux {
     use super::*;
     use std::process::Command;
+
+    #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+    struct Endpoint {
+        host: String,
+        port: u16,
+    }
 
     #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
     pub struct ProxySettings {
         pub mode: String,
         pub host: String,
         pub port: u16,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        https: Option<Endpoint>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        socks: Option<Endpoint>,
     }
 
     fn gsettings(args: &[&str]) -> Result<String, String> {
@@ -358,48 +401,110 @@ mod platform {
         Ok(String::from_utf8_lossy(&output.stdout).trim().trim_matches('\'').to_owned())
     }
 
+    fn query_endpoint(schema: &str) -> Result<Endpoint, String> {
+        Ok(Endpoint {
+            host: gsettings(&["get", schema, "host"])?,
+            port: gsettings(&["get", schema, "port"])?.parse::<u16>().map_err(|err| err.to_string())?,
+        })
+    }
+
     pub fn query() -> Result<ProxySettings, String> {
         let mode = gsettings(&["get", "org.gnome.system.proxy", "mode"])?;
-        let host = gsettings(&["get", "org.gnome.system.proxy.http", "host"]).unwrap_or_default();
-        let port = gsettings(&["get", "org.gnome.system.proxy.http", "port"])
-            .ok()
-            .and_then(|s| s.parse::<u16>().ok())
-            .unwrap_or(0);
-        Ok(ProxySettings { mode, host, port })
+        let http = query_endpoint("org.gnome.system.proxy.http")?;
+        Ok(ProxySettings {
+            mode, host: http.host, port: http.port,
+            https: Some(query_endpoint("org.gnome.system.proxy.https")?),
+            socks: Some(query_endpoint("org.gnome.system.proxy.socks")?),
+        })
+    }
+
+    pub fn match_recorded(mut current: ProxySettings, recorded: &ProxySettings) -> ProxySettings {
+        if recorded.https.is_none() { current.https = None; }
+        if recorded.socks.is_none() { current.socks = None; }
+        current
     }
 
     pub fn desired(port: u16, _socks: Option<u16>, _previous: &ProxySettings) -> ProxySettings {
+        let endpoint = Endpoint { host: "127.0.0.1".into(), port };
         ProxySettings {
             mode: "manual".into(),
-            host: "127.0.0.1".into(),
+            host: endpoint.host.clone(),
             port,
+            https: Some(endpoint.clone()),
+            socks: Some(endpoint),
         }
     }
 
-    pub fn apply(settings: &ProxySettings) -> Result<(), String> {
-        let port_str = settings.port.to_string();
-        for schema in [
-            "org.gnome.system.proxy.http",
-            "org.gnome.system.proxy.https",
-            "org.gnome.system.proxy.socks",
+    fn http(settings: &ProxySettings) -> Endpoint {
+        Endpoint { host: settings.host.clone(), port: settings.port }
+    }
+
+    pub fn apply(current: &ProxySettings, settings: &ProxySettings) -> Result<(), String> {
+        let set_mode = || gsettings(&["set", "org.gnome.system.proxy", "mode", &settings.mode]);
+        if settings.mode != current.mode && settings.mode != "manual" { set_mode()?; }
+        let current_http = http(current);
+        let next_http = http(settings);
+        for (schema, before, next) in [
+            ("org.gnome.system.proxy.http", Some(&current_http), Some(&next_http)),
+            ("org.gnome.system.proxy.https", current.https.as_ref(), settings.https.as_ref()),
+            ("org.gnome.system.proxy.socks", current.socks.as_ref(), settings.socks.as_ref()),
         ] {
-            gsettings(&["set", schema, "host", &settings.host])?;
-            gsettings(&["set", schema, "port", &port_str])?;
+            let Some(next) = next else { continue; };
+            if before.map(|p| &p.host) != Some(&next.host) {
+                gsettings(&["set", schema, "host", &next.host])?;
+            }
+            if before.map(|p| p.port) != Some(next.port) {
+                gsettings(&["set", schema, "port", &next.port.to_string()])?;
+            }
         }
-        gsettings(&["set", "org.gnome.system.proxy", "mode", &settings.mode])?;
+        if settings.mode != current.mode && settings.mode == "manual" { set_mode()?; }
         Ok(())
+    }
+
+    pub fn recover(current: &ProxySettings, previous: &ProxySettings, applied: &ProxySettings, replaced: Option<&ProxySettings>) -> ProxySettings {
+        fn endpoint(current: &Endpoint, previous: &Endpoint, applied: &Endpoint, replaced: Option<&Endpoint>) -> Endpoint {
+            let known_host = current.host == previous.host || current.host == applied.host
+                || replaced.is_some_and(|old| current.host == old.host);
+            let known_port = current.port == previous.port || current.port == applied.port
+                || replaced.is_some_and(|old| current.port == old.port);
+            if !known_host || !known_port { return current.clone(); }
+            Endpoint {
+                host: recover_value(&current.host, &previous.host, &applied.host, replaced.map(|p| &p.host)),
+                port: recover_value(&current.port, &previous.port, &applied.port, replaced.map(|p| &p.port)),
+            }
+        }
+        let restore = |current: Option<&Endpoint>, previous, applied, replaced| {
+            current.map(|current| match (previous, applied) {
+                (Some(previous), Some(applied)) => endpoint(current, previous, applied, replaced),
+                _ => current.clone(),
+            })
+        };
+        let current_http = http(current);
+        let http = endpoint(&current_http, &http(previous), &http(applied), replaced.map(http).as_ref());
+        let https = restore(current.https.as_ref(), previous.https.as_ref(), applied.https.as_ref(), replaced.and_then(|p| p.https.as_ref()));
+        let socks = restore(current.socks.as_ref(), previous.socks.as_ref(), applied.socks.as_ref(), replaced.and_then(|p| p.socks.as_ref()));
+        let mode = if http != current_http || https != current.https || socks != current.socks || current == applied {
+            recover_value(&current.mode, &previous.mode, &applied.mode, replaced.map(|p| &p.mode))
+        } else { current.mode.clone() };
+        ProxySettings { mode, host: http.host, port: http.port, https, socks }
     }
 
     pub const ALREADY_OWNED_ERR: &str = "Linux 系统代理已指向该地址，RoutePilot 未重复接管。";
     pub const APPLY_MISMATCH_ERR: &str = "Linux 未按预期应用系统代理设置。";
 }
 
+#[cfg(target_os = "linux")]
+use linux as platform;
+#[cfg(target_os = "macos")]
+use macos as platform;
 use platform::ProxySettings;
 
 #[derive(Deserialize, Serialize)]
 struct Recovery {
     previous: ProxySettings,
     applied: ProxySettings,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    replaced: Option<ProxySettings>,
 }
 
 fn load(dir: &Path) -> Result<Option<Recovery>, String> {
@@ -425,8 +530,12 @@ fn query_matching(recovery: &Recovery) -> Result<ProxySettings, String> {
     }
     #[cfg(not(target_os = "macos"))]
     {
+        let current = platform::query()?;
+        #[cfg(not(windows))]
+        let current = platform::match_recorded(current, &recovery.applied);
+        #[cfg(windows)]
         let _ = recovery;
-        platform::query()
+        Ok(current)
     }
 }
 
@@ -436,6 +545,33 @@ fn restore_target<'a>(
 ) -> Option<&'a ProxySettings> {
     // Do not overwrite changes another application made after RoutePilot enabled the proxy.
     (current == &recovery.applied).then_some(&recovery.previous)
+}
+
+// During a port change, either the old or the new value may have been applied before a failure.
+#[cfg(any(not(windows), test))]
+fn recover_value<T: Clone + PartialEq>(current: &T, previous: &T, applied: &T, replaced: Option<&T>) -> T {
+    if current == applied || replaced == Some(current) { previous.clone() } else { current.clone() }
+}
+
+#[cfg(windows)]
+fn recover_settings(recovery: &Recovery, current: &ProxySettings) -> ProxySettings {
+    if recovery.replaced.as_ref() == Some(current) {
+        return recovery.previous.clone();
+    }
+    restore_target(recovery, current).unwrap_or(current).clone()
+}
+
+#[cfg(not(windows))]
+fn recover_settings(recovery: &Recovery, current: &ProxySettings) -> ProxySettings {
+    platform::recover(current, &recovery.previous, &recovery.applied, recovery.replaced.as_ref())
+}
+
+fn apply_changes(current: &ProxySettings, next: &ProxySettings) -> Result<(), String> {
+    if current == next { return Ok(()); }
+    #[cfg(windows)]
+    return platform::apply(next);
+    #[cfg(not(windows))]
+    platform::apply(current, next)
 }
 
 pub fn is_owned(dir: &Path) -> Result<bool, String> {
@@ -482,8 +618,12 @@ pub fn restore(dir: &Path) -> Result<(), String> {
     };
     forget_owned();
     let current = query_matching(&recovery)?;
-    if let Some(previous) = restore_target(&recovery, &current) {
-        platform::apply(previous)?;
+    let target = recover_settings(&recovery, &current);
+    if target != current {
+        apply_changes(&current, &target)?;
+        if query_matching(&recovery)? != target {
+            return Err(platform::APPLY_MISMATCH_ERR.into());
+        }
     }
     fs::remove_file(dir.join(JOURNAL)).map_err(|err| err.to_string())
 }
@@ -495,25 +635,29 @@ pub fn retarget(dir: &Path, port: u16, socks: Option<u16>) -> Result<(), String>
     if restore_target(&old, &query_matching(&old)?).is_none() {
         return Err("系统代理已被其他应用修改，请刷新后重试。".into());
     }
-    let next = Recovery {
+    let mut next = Recovery {
         previous: old.previous.clone(),
-        applied: platform::desired(port, socks, &old.previous),
+        applied: platform::desired(port, socks, &old.applied),
+        replaced: Some(old.applied.clone()),
     };
     save_recovery(dir, &next)?;
-    let result = platform::apply(&next.applied).and_then(|()| {
+    let result = apply_changes(&old.applied, &next.applied).and_then(|()| {
         if query_matching(&next)? == next.applied { Ok(()) }
         else { Err(platform::APPLY_MISMATCH_ERR.into()) }
     });
     if let Err(error) = result {
         let current = query_matching(&next)?;
-        if current != next.applied && current != old.applied {
+        let rollback = Recovery { previous: old.applied.clone(), applied: next.applied, replaced: None };
+        let target = recover_settings(&rollback, &current);
+        apply_changes(&current, &target)?;
+        if target != old.applied || query_matching(&old)? != old.applied {
             return Err(format!("{error}；系统代理状态已变化，保留恢复记录。"));
         }
-        platform::apply(&old.applied)?;
         save_recovery(dir, &old)?;
         return Err(error);
     }
-    Ok(())
+    next.replaced = None;
+    save_recovery(dir, &next)
 }
 
 fn save_recovery(dir: &Path, recovery: &Recovery) -> Result<(), String> {
@@ -548,10 +692,10 @@ pub fn enable(dir: &Path, port: u16, socks: Option<u16>) -> Result<(), String> {
         return Err(platform::ALREADY_OWNED_ERR.into());
     }
 
-    let recovery = Recovery { previous, applied };
+    let recovery = Recovery { previous, applied, replaced: None };
     save_recovery(dir, &recovery)?;
 
-    let result = platform::apply(&recovery.applied).and_then(|()| {
+    let result = apply_changes(&recovery.previous, &recovery.applied).and_then(|()| {
         if is_owned(dir)? {
             Ok(())
         } else {
@@ -559,13 +703,54 @@ pub fn enable(dir: &Path, port: u16, socks: Option<u16>) -> Result<(), String> {
         }
     });
     forget_owned();
-    // On failure the recovery journal stays in place: the result of a partial write is uncertain.
-    result
+    if let Err(error) = result {
+        return match restore(dir) {
+            Ok(()) => Err(error),
+            Err(restore_error) => Err(format!("{error}；系统代理恢复失败：{restore_error}")),
+        };
+    }
+    Ok(())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn macos_recovers_partial_change_and_preserves_unrelated_proxy() {
+        let proxy = |enabled, server: &str, port| macos::ServiceProxy { enabled, server: server.into(), port };
+        let previous = macos::ProxySettings { services: vec![macos::ServiceEntry {
+            service: "Wi-Fi".into(), http: proxy(true, "old.proxy", 3128),
+            https: proxy(false, "", 0), socks: proxy(true, "old.socks", 1080),
+        }] };
+        let applied = macos::desired(7890, Some(7891), &previous);
+        let mut current = previous.clone();
+        current.services[0].http = applied.services[0].http.clone();
+        current.services[0].socks = proxy(true, "other.proxy", 1088);
+        let restored = macos::recover(&current, &previous, &applied, None);
+        assert_eq!(restored.services[0].http, previous.services[0].http);
+        assert_eq!(restored.services[0].socks, current.services[0].socks);
+    }
+
+    #[test]
+    fn linux_recovers_a_partial_endpoint_without_overwriting_other_protocols() {
+        let previous: linux::ProxySettings = serde_json::from_value(serde_json::json!({
+            "mode": "none", "host": "old.proxy", "port": 3128,
+            "https": {"host": "old.https", "port": 443},
+            "socks": {"host": "old.socks", "port": 1080}
+        })).unwrap();
+        let applied = linux::desired(7890, Some(7890), &previous);
+        let current: linux::ProxySettings = serde_json::from_value(serde_json::json!({
+            "mode": "none", "host": "127.0.0.1", "port": 3128,
+            "https": {"host": "127.0.0.1", "port": 7890},
+            "socks": {"host": "other.socks", "port": 1088}
+        })).unwrap();
+        let restored = linux::recover(&current, &previous, &applied, None);
+        let restored = serde_json::to_value(restored).unwrap();
+        assert_eq!(restored["host"], "old.proxy");
+        assert_eq!(restored["https"]["host"], "old.https");
+        assert_eq!(restored["socks"]["host"], "other.socks");
+    }
 
     #[cfg(windows)]
     #[test]
@@ -625,6 +810,7 @@ mod tests {
                 flags: 3,
                 server: "127.0.0.1:7890".into(),
             },
+            replaced: None,
         };
         assert_eq!(
             restore_target(&recovery, &recovery.applied),
@@ -682,6 +868,7 @@ mod tests {
         let recovery = Recovery {
             previous: prev.clone(),
             applied: applied.clone(),
+            replaced: None,
         };
         assert_eq!(restore_target(&recovery, &applied), Some(&prev));
         assert_eq!(restore_target(&recovery, &prev), None);
@@ -720,6 +907,7 @@ mod tests {
 
         let http_only = platform::desired(8080, None, &previous);
         assert_eq!(http_only.services[0].http.port, 8080);
-        assert_eq!(http_only.services[0].socks, off);
+        assert!(!http_only.services[0].socks.enabled);
+        assert_eq!(http_only.services[0].socks.server, previous.services[0].socks.server);
     }
 }

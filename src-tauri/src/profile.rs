@@ -633,7 +633,7 @@ pub fn subscription_metadata(content: &str) -> Value {
             .and_then(|bytes| String::from_utf8(bytes).ok())
     };
     let content = content.trim_start_matches('\u{feff}').trim();
-    if let Ok(profile) = serde_yaml_ng::from_str::<Value>(content) {
+    if let Ok(profile) = serde_saphyr::from_str::<Value>(content) {
         if let Some(nodes) = profile["proxies"].as_array() {
             return node_metadata(nodes);
         }

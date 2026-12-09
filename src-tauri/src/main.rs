@@ -73,21 +73,25 @@ fn require_core_access(app: &AppHandle) -> Result<(), String> {
     }
 }
 
-/// Where the Mihomo executable lives. A release ships it beside the application executable (a
-/// Tauri sidecar fetched by `npm run core`); a copy installed by hand into the data directory is
-/// the fallback, so existing set-ups keep working.
+fn bundled_core_binary() -> Option<PathBuf> {
+    let executable = std::env::current_exe().ok()?;
+    Some(executable.parent()?.join(format!("xeylroute-{CORE_BINARY}")))
+}
+
+/// Unprivileged operation also supports a manually installed core in the data directory.
 pub(crate) fn core_binary(dir: &Path) -> Option<PathBuf> {
-    let bundled = std::env::current_exe()
-        .ok()
-        .and_then(|exe| Some(exe.parent()?.join(format!("xeylroute-{CORE_BINARY}"))));
-    bundled
+    bundled_core_binary()
         .into_iter()
         .chain(std::iter::once(dir.join(CORE_BINARY)))
         .find(|path| path.is_file())
 }
 
 pub(crate) fn mihomo_command(dir: &Path) -> Command {
-    let mut command = Command::new(core_binary(dir).unwrap_or_else(|| dir.join(CORE_BINARY)));
+    core_command(&core_binary(dir).unwrap_or_else(|| dir.join(CORE_BINARY)), dir)
+}
+
+fn core_command(binary: &Path, dir: &Path) -> Command {
+    let mut command = Command::new(binary);
     for (key, _) in std::env::vars_os() {
         if key
             .to_string_lossy()
@@ -263,11 +267,18 @@ fn status(dir: &Path, child: &mut Option<CoreProcess>) -> Result<CoreStatus, Str
         running: is_running,
         tun: is_running && facts.tun,
         tun_scope: configured_tun_scope(dir),
-        selected_tun_available: selected_tun_available(dir),
+        selected_tun_available: selected_tun_available(),
         system_proxy: system_proxy::is_owned_cached(dir)?,
         http_port: facts.http,
         dns_mode: facts.dns_mode.filter(|_| is_running),
         tun_dns_hijack: is_running && facts.tun_dns_hijack,
+    })
+}
+
+fn local_dns_listener(value: &Value) -> bool {
+    value.as_str().is_some_and(|address| {
+        address.is_empty() || address.parse::<std::net::SocketAddr>()
+            .is_ok_and(|socket| socket.ip().is_loopback())
     })
 }
 
@@ -297,6 +308,9 @@ fn validate_config(input: &str) -> Result<Vec<u16>, String> {
     if let Some(dns) = config.get("dns") {
         if !dns.is_object() {
             return Err("Invalid dns configuration object".into());
+        }
+        if dns.get("listen").is_some_and(|address| !local_dns_listener(address)) {
+            return Err("DNS 监听地址必须是回环地址（127.0.0.1 或 ::1）。".into());
         }
     }
     if config
@@ -343,7 +357,7 @@ fn validate_config(input: &str) -> Result<Vec<u16>, String> {
 
 fn sanitize_imported_config(input: &str) -> Result<Value, String> {
     let mut root: Value = serde_json::from_str(input)
-        .or_else(|_| serde_yaml_ng::from_str::<Value>(input))
+        .or_else(|_| serde_saphyr::from_str::<Value>(input))
         .map_err(|err| format!("配置解析失败（支持 JSON / YAML）：{err}"))?;
     let map = root
         .as_object_mut()
@@ -367,6 +381,11 @@ fn sanitize_imported_config(input: &str) -> Result<Value, String> {
     }
     map.insert("allow-lan".into(), Value::Bool(false));
     map.insert("bind-address".into(), Value::String("127.0.0.1".into()));
+    if let Some(dns) = map.get_mut("dns").and_then(Value::as_object_mut) {
+        if dns.get("listen").is_some_and(|address| !local_dns_listener(address)) {
+            dns.remove("listen");
+        }
+    }
     if map.contains_key("tun") {
         map.insert("tun".into(), serde_json::json!({ "enable": false }));
     }
@@ -420,6 +439,9 @@ fn start_core(app: &AppHandle, tun: bool) -> Result<CoreStatus, String> {
     }
     if !previous.available || !previous.configured {
         return Err("代理服务尚未准备好。".into());
+    }
+    if tun && !bundled_core_binary().is_some_and(|path| path.is_file()) {
+        return Err("TUN 需要随应用分发的内核，请重新安装 Xeylroute。".into());
     }
     let config = dir.join("mihomo.json");
     let contents = fs::read_to_string(&config).map_err(|err| err.to_string())?;
@@ -535,11 +557,10 @@ fn start_core(app: &AppHandle, tun: bool) -> Result<CoreStatus, String> {
 }
 
 fn spawn_local_core(dir: &Path) -> std::io::Result<tun_worker::ManagedChild> {
-    let log = fs::File::create(dir.join("mihomo.log"))?;
     let mut command = mihomo_command(dir);
     command.arg("-f").arg(dir.join("routepilot-validated.json"))
-        .stdin(Stdio::null()).stderr(log.try_clone()?).stdout(log);
-    tun_worker::spawn_managed_core(command)
+        .stdin(Stdio::null());
+    tun_worker::spawn_logged_core(command, dir)
 }
 
 #[cfg(target_os = "macos")]
@@ -566,13 +587,13 @@ fn local_worker(dir: &Path) -> std::io::Result<()> {
     Ok(())
 }
 
-fn selected_tun_available(dir: &Path) -> bool {
+fn selected_tun_available() -> bool {
     cfg!(all(windows, target_arch = "x86_64"))
-        && core_binary(dir).is_some()
+        && bundled_core_binary().is_some_and(|path| path.is_file())
 }
 
 fn prepare_selected_tun(dir: &Path) -> Result<(), String> {
-    if !selected_tun_available(dir) {
+    if !selected_tun_available() {
         return Err("指定软件 TUN 需要 Windows x64。".into());
     }
     #[cfg(windows)]
@@ -704,7 +725,7 @@ async fn import_core_config(app: AppHandle, content: String, expected: Option<St
             return Err("请停止代理服务后再替换完整配置。".into());
         }
         if let Some(expected) = expected {
-            if serde_yaml_ng::to_string(&configured_profile(&dir)?).map_err(|e| e.to_string())? != expected {
+            if serde_saphyr::to_string(&configured_profile(&dir)?).map_err(|e| e.to_string())? != expected {
                 return Err("配置已更改，请重新打开编辑器。".into());
             }
         }
@@ -1217,15 +1238,15 @@ fn provider_text(dir: &Path, provider: &Value) -> Result<String, String> {
 }
 
 fn editable_provider_yaml(content: String) -> Result<String, String> {
-    if let Ok(yaml) = serde_yaml_ng::from_str::<Value>(&content) {
+    if let Ok(yaml) = serde_saphyr::from_str::<Value>(&content) {
         if yaml["proxies"].is_array() { return Ok(content); }
         if yaml.is_array() {
-            return serde_yaml_ng::to_string(&serde_json::json!({"proxies":yaml})).map_err(|e| e.to_string());
+            return serde_saphyr::to_string(&serde_json::json!({"proxies":yaml})).map_err(|e| e.to_string());
         }
     }
     let nodes = share_links::parse_bundle(&content, true)
         .map_err(|_| "无法将此订阅转换为节点 YAML，请导入含 proxies 的文件。")?;
-    serde_yaml_ng::to_string(&serde_json::json!({"proxies":nodes})).map_err(|e| e.to_string())
+    serde_saphyr::to_string(&serde_json::json!({"proxies":nodes})).map_err(|e| e.to_string())
 }
 
 #[tauri::command]
@@ -1235,7 +1256,7 @@ async fn read_profile_document(app: AppHandle, name: Option<String>, payload: bo
         let dir = core_dir(&app)?;
         let config = configured_profile(&dir)?;
         let Some(name) = name else {
-            return serde_yaml_ng::to_string(&config).map_err(|e| e.to_string());
+            return serde_saphyr::to_string(&config).map_err(|e| e.to_string());
         };
         let provider = &config["proxy-providers"][&name];
         match provider["type"].as_str() {
@@ -1264,7 +1285,7 @@ async fn edit_subscription_url(app: AppHandle, name: String, expected: String, u
 }
 
 fn yaml_provider_nodes(content: &str) -> Result<Value, String> {
-    let yaml: Value = serde_yaml_ng::from_str(content).map_err(|e| format!("YAML 格式错误：{e}"))?;
+    let yaml: Value = serde_saphyr::from_str(content).map_err(|e| format!("YAML 格式错误：{e}"))?;
     let nodes = yaml["proxies"].as_array().ok_or("请在 proxies 下填写节点列表。")?;
     let mut names = std::collections::HashSet::new();
     for node in nodes {
@@ -1715,6 +1736,9 @@ fn main() {
         std::process::exit(if tun_worker::run(args).is_ok() { 0 } else { 1 });
     }
     tauri::Builder::default()
+        .plugin(tauri_plugin_single_instance::init(|app, _, _| {
+            let _ = tray::show_routepilot(app.clone());
+        }))
         .manage(Core::default())
         .manage(LiveController::default())
         .manage(connection_log::ConnectionLog::default())
@@ -1730,13 +1754,14 @@ fn main() {
                     .map_err(|err| {
                         format!("Could not open the RoutePilot data directory: {err}")
                     })?;
-                lock.try_lock().map_err(|err| {
-                    format!("Could not lock the RoutePilot data directory: {err}")
-                })?;
-                Ok((dir, lock))
+                match lock.try_lock() {
+                    Ok(()) => Ok(Some((dir, lock))),
+                    Err(fs::TryLockError::WouldBlock) => Ok(None),
+                    Err(err) => Err(format!("Could not lock the RoutePilot data directory: {err}")),
+                }
             })();
             match opened {
-                Ok((dir, lock)) => {
+                Ok(Some((dir, lock))) => {
                     app.manage(CoreAccess {
                         _lock: Some(lock),
                         error: None,
@@ -1756,6 +1781,12 @@ fn main() {
                             }
                         };
                     });
+                }
+                Ok(None) => {
+                    // A pre-upgrade instance can hold the profile lock without the plugin.
+                    app.manage(CoreAccess { _lock: None, error: Some("Xeylroute 已在运行。".into()) });
+                    app.handle().exit(0);
+                    return Ok(());
                 }
                 Err(error) => {
                     app.manage(CoreAccess {
@@ -1839,6 +1870,21 @@ fn main() {
 #[cfg(test)]
 mod tests {
     use super::{log_tail, parse_runtime_facts, sanitize_imported_config, subscription_usage, tun_config, validate_config};
+
+    #[test]
+    fn import_restricts_dns_listeners_to_loopback() {
+        let config = r#"{"mixed-port":7890,"dns":{"enable":true,"listen":"0.0.0.0:1053","nameserver":["1.1.1.1"]}}"#;
+        assert!(validate_config(config).is_err());
+        let sanitized = sanitize_imported_config(config).unwrap();
+        assert!(sanitized["dns"].get("listen").is_none());
+        assert_eq!(sanitized["dns"]["nameserver"][0], "1.1.1.1");
+        assert!(validate_config(&sanitized.to_string()).is_ok());
+        for address in ["127.0.0.1:1053", "[::1]:1053"] {
+            let local = config.replace("0.0.0.0:1053", address);
+            assert!(validate_config(&local).is_ok());
+            assert_eq!(sanitize_imported_config(&local).unwrap()["dns"]["listen"], address);
+        }
+    }
 
     #[test]
     fn direct_fallback_requires_an_explicit_local_setting() {

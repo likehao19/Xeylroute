@@ -1,14 +1,90 @@
+use sha2::{Digest, Sha256};
 use std::{
     fs,
     io::{self, Read, Write},
     net::{Ipv4Addr, Shutdown, SocketAddr, TcpListener, TcpStream},
     path::{Path, PathBuf},
     process::{Child, Command, Stdio},
+    sync::{Arc, Mutex},
     time::{Duration, Instant},
 };
 
 pub const ARG: &str = "--routepilot-tun-worker";
 const MAX_CONFIG_BYTES: usize = 8 * 1024 * 1024;
+const MAX_LOG_BYTES: u64 = 4 * 1024 * 1024;
+
+fn verify_core(mut binary: impl Read, expected: &str) -> io::Result<()> {
+    let mut digest = Sha256::new();
+    io::copy(&mut binary, &mut digest)?;
+    if format!("{:x}", digest.finalize()) != expected {
+        return Err(io::Error::new(io::ErrorKind::InvalidData, "Bundled core checksum mismatch"));
+    }
+    Ok(())
+}
+
+#[cfg(windows)]
+fn verified_executable(path: &Path) -> io::Result<(PathBuf, fs::File)> {
+    use std::os::windows::fs::OpenOptionsExt;
+    use windows_sys::Win32::Storage::FileSystem::FILE_SHARE_READ;
+
+    let path = path.canonicalize()?;
+    // Keep the verified file open without write/delete sharing until the process starts.
+    let binary = fs::File::options().read(true).share_mode(FILE_SHARE_READ).open(&path)?;
+    verify_core(&binary, env!("XEYLROUTE_CORE_SHA256"))?;
+    Ok((path, binary))
+}
+
+#[cfg(unix)]
+fn verified_executable(path: &Path) -> io::Result<(PathBuf, tempfile::TempDir)> {
+    use std::os::unix::fs::PermissionsExt;
+
+    // The elevated worker executes a private copy, so replacing the source after verification
+    // cannot change the executable it starts.
+    let directory = tempfile::tempdir_in("/tmp")?;
+    let binary = directory.path().join("mihomo");
+    fs::copy(path, &binary)?;
+    verify_core(fs::File::open(&binary)?, env!("XEYLROUTE_CORE_SHA256"))?;
+    fs::set_permissions(&binary, fs::Permissions::from_mode(0o700))?;
+    Ok((binary, directory))
+}
+
+fn drain_log(mut pipe: impl Read, log: &Mutex<fs::File>) -> io::Result<()> {
+    use std::io::{Seek, SeekFrom};
+
+    let mut buf = [0; 8192];
+    loop {
+        let count = pipe.read(&mut buf)?;
+        if count == 0 { return Ok(()); }
+        let mut file = log.lock().map_err(|err| io::Error::other(err.to_string()))?;
+        let end = file.stream_position()?;
+        if end + count as u64 > MAX_LOG_BYTES {
+            file.seek(SeekFrom::End(-65_536))?;
+            let mut tail = Vec::with_capacity(65_536);
+            file.read_to_end(&mut tail)?;
+            file.rewind()?;
+            file.write_all(&tail)?;
+            file.set_len(tail.len() as u64)?;
+        }
+        file.write_all(&buf[..count])?;
+    }
+}
+
+pub(crate) fn spawn_logged_core(mut command: Command, dir: &Path) -> io::Result<ManagedChild> {
+    let file = tempfile::NamedTempFile::new_in(dir)?.persist(dir.join("mihomo.log"))?;
+    let log = Arc::new(Mutex::new(file));
+    command.stdout(Stdio::piped()).stderr(Stdio::piped());
+    let mut managed = spawn_managed_core(command)?;
+    fn capture(mut pipe: impl Read + Send + 'static, log: Arc<Mutex<fs::File>>) {
+        std::thread::spawn(move || {
+            if drain_log(&mut pipe, &log).is_err() {
+                let _ = io::copy(&mut pipe, &mut io::sink());
+            }
+        });
+    }
+    capture(managed.child.stdout.take().expect("piped stdout"), log.clone());
+    capture(managed.child.stderr.take().expect("piped stderr"), log);
+    Ok(managed)
+}
 
 pub struct ManagedChild {
     child: Child,
@@ -416,16 +492,16 @@ pub fn run(mut args: impl Iterator<Item = std::ffi::OsString>) -> io::Result<()>
     let mut config = vec![0; length];
     lease.read_exact(&mut config)?;
     lease.set_read_timeout(Some(Duration::from_millis(200)))?;
-    let log = fs::File::create(dir.join("mihomo.log"))?;
-    let mut command = super::mihomo_command(&dir);
+    let bundled = super::bundled_core_binary()
+        .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "Bundled core is unavailable"))?;
+    let (binary, _verified) = verified_executable(&bundled)?;
+    let mut command = super::core_command(&binary, &dir);
     command
         .args(["-f", "-"])
         .env_remove("SAFE_PATHS")
         .env_remove("SKIP_SAFE_PATH_CHECK")
-        .stdin(Stdio::piped())
-        .stderr(log.try_clone()?)
-        .stdout(log);
-    let mut managed = spawn_managed_core(command)?;
+        .stdin(Stdio::piped());
+    let mut managed = spawn_logged_core(command, &dir)?;
     if let Some(mut stdin) = managed.child.stdin.take() {
         stdin.write_all(&config)?;
     }
@@ -507,4 +583,39 @@ fn shell_quote_handles_spaces_and_quotes() {
         shell_quote("/Users/a/Library/Application Support/app's/core"),
         "'/Users/a/Library/Application Support/app'\\''s/core'"
     );
+}
+
+#[cfg(test)]
+#[test]
+fn core_verification_rejects_changed_bytes() {
+    let expected = format!("{:x}", Sha256::digest(b"bundled core"));
+    assert!(verify_core(&b"bundled core"[..], &expected).is_ok());
+    assert!(verify_core(&b"changed core"[..], &expected).is_err());
+}
+
+#[cfg(all(test, windows, target_arch = "x86_64"))]
+#[test]
+fn windows_can_start_the_verified_sidecar_while_its_file_is_locked() {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("binaries/xeylroute-mihomo-x86_64-pc-windows-msvc.exe");
+    let (binary, _verified) = verified_executable(&path).unwrap();
+    let status = Command::new(binary).arg("-v")
+        .stdout(Stdio::null()).stderr(Stdio::null()).status().unwrap();
+    assert!(status.success());
+}
+
+#[cfg(test)]
+#[test]
+fn core_log_keeps_recent_bytes_within_the_size_limit() {
+    use std::io::Seek;
+    let log = Mutex::new(tempfile::tempfile().unwrap());
+    drain_log(io::repeat(b'a').take(MAX_LOG_BYTES - 4), &log).unwrap();
+    drain_log(&b"last message\n"[..], &log).unwrap();
+    let mut file = log.into_inner().unwrap();
+    assert!(file.metadata().unwrap().len() <= MAX_LOG_BYTES);
+    file.rewind().unwrap();
+    let mut contents = Vec::new();
+    file.read_to_end(&mut contents).unwrap();
+    assert!(contents.ends_with(b"last message\n"));
+    assert!(contents.starts_with(b"aaaa"));
 }

@@ -5,7 +5,7 @@
   "type": "module",
   "scripts": {
     "core": "node scripts/fetch-core.mjs",
-    "dev": "vite --host 127.0.0.1",
+    "dev": "vite --host 127.0.0.1 --port 5173 --strictPort",
     "build": "vite build",
     "preview": "vite preview --host 127.0.0.1 --port 4174",
     "test": "node --test scripts/routing.test.mjs scripts/running-apps.test.mjs scripts/probe-queue.test.mjs scripts/traffic.test.mjs scripts/fetch-core.test.mjs",
@@ -13,6 +13,6 @@
   },
   "devDependencies": {
     "@tauri-apps/cli": "2.12.4",
-    "vite": "7.3.6"
+    "vite": "7.3.8"
   }
 }

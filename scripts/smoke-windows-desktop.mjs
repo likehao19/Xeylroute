@@ -88,6 +88,8 @@ const origin = http.createServer((_, res) => res.end('xeyl-local-origin')).liste
 await once(origin, 'listening');
 try {
   await launch();
+  await promisify(execFile)(exe, [], { timeout: 10000 });
+  assert.equal(app.exitCode, null, 'The original desktop instance should remain running');
   await toggle('#sideSysProxy', true);
   assert.equal(await proxy(), '1|127.0.0.1:' + port);
   const response = await ps(`$client=New-Object Net.WebClient; $client.Proxy=[Net.WebRequest]::GetSystemWebProxy(); $client.DownloadString('http://xeyl-acceptance.test:${origin.address().port}/')`);
