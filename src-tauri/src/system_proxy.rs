@@ -424,14 +424,17 @@ mod linux {
         current
     }
 
-    pub fn desired(port: u16, _socks: Option<u16>, _previous: &ProxySettings) -> ProxySettings {
+    pub fn desired(port: u16, socks: Option<u16>, _previous: &ProxySettings) -> ProxySettings {
         let endpoint = Endpoint { host: "127.0.0.1".into(), port };
         ProxySettings {
             mode: "manual".into(),
             host: endpoint.host.clone(),
             port,
-            https: Some(endpoint.clone()),
-            socks: Some(endpoint),
+            https: Some(endpoint),
+            socks: Some(match socks {
+                Some(port) => Endpoint { host: "127.0.0.1".into(), port },
+                None => Endpoint { host: String::new(), port: 0 },
+            }),
         }
     }
 
@@ -730,6 +733,19 @@ mod tests {
         let restored = macos::recover(&current, &previous, &applied, None);
         assert_eq!(restored.services[0].http, previous.services[0].http);
         assert_eq!(restored.services[0].socks, current.services[0].socks);
+    }
+
+    #[test]
+    fn linux_socks_endpoint_uses_the_actual_socks_listener() {
+        let previous: linux::ProxySettings = serde_json::from_value(serde_json::json!({
+            "mode": "none", "host": "", "port": 0
+        })).unwrap();
+        for (socks, host, port) in [(Some(1080), "127.0.0.1", 1080), (Some(7890), "127.0.0.1", 7890), (None, "", 0)] {
+            let settings = serde_json::to_value(linux::desired(7890, socks, &previous)).unwrap();
+            assert_eq!(settings["port"], 7890);
+            assert_eq!(settings["https"]["port"], 7890);
+            assert_eq!(settings["socks"], serde_json::json!({"host": host, "port": port}));
+        }
     }
 
     #[test]

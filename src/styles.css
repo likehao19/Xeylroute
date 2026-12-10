@@ -3144,6 +3144,7 @@ details[open] > summary > .rule-disclosure { transform: rotate(90deg); }
   display: block; min-width: 0; max-width: 30%; line-height: 21px;
   overflow: hidden; white-space: nowrap; text-overflow: ellipsis;
 }
+.routing-mode-note { margin: 0 0 8px; color: var(--muted); font-size: var(--type-caption); line-height: 1.45; }
 #portSearch { margin-bottom: 12px; }
 #fixedSocksPane .mac-row, #splitProcsPane .mac-row, #splitRulesPane .mac-row:has(.rule-right-cols) {
   display: grid; grid-template-columns: minmax(0,1fr) auto;

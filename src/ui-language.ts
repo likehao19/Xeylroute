@@ -17,6 +17,7 @@ const counters: [RegExp, (match: RegExpMatchArray) => string][] = [
   [/^(\d+) 个进程$/, ([, count]) => `${count} processes`],
   [/^(\d+) 线程$/, ([, count]) => `${count} threads`],
   [/^当前订阅共 (\d+) 个可用节点$/, ([, count]) => `${count} available nodes in this subscription`],
+  [/^使用配置文件中的 (\d+) 个订阅源$/, ([, count]) => `Uses ${count} subscription ${count === '1' ? 'source' : 'sources'} from the configuration`],
   [/^管理组成员 \((\d+)\)$/, ([, count]) => `Manage members (${count})`],
   [/^辅助程序（(\d+)）$/, ([, count]) => `Helper processes (${count})`],
   [/^移除端口 (\d+)$/, ([, port]) => `Remove port ${port}`],

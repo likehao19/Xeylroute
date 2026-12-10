@@ -345,6 +345,8 @@ TCP 并发连接|Concurrent TCP connections
 独立导入节点|Individually imported node
 默认配置|Default profile
 全局出口探测失败，请重新选择节点|Global exit check failed. Choose another node.
+全局模式下，普通流量使用全局出口。已保存的分流规则在规则模式生效。|Regular traffic uses the global exit. Saved routing rules apply in Rule mode.
+直连模式下，普通流量直接连接。已保存的分流规则在规则模式生效。|Regular traffic connects directly. Saved routing rules apply in Rule mode.
 可用|Available
 独立节点|Standalone node
 没有匹配的节点|No matching nodes
@@ -353,6 +355,7 @@ TCP 并发连接|Concurrent TCP connections
 待刷新|Awaiting refresh
 本地订阅|Local subscription
 暂无远程订阅|No remote subscriptions
+完整配置|Full configuration
 已导入节点可直接代理或加入分组|Use imported nodes directly or add them to a group
 支持 HTTPS 订阅与单节点分享链接|Supports HTTPS subscriptions and individual share links
 跟随首页节点|Follow the home exit

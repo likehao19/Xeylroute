@@ -233,6 +233,15 @@ export function mountDesktopApp(shell: ShellController): void {
     return liveCore?.config?.mode || liveProfile?.mode || 'rule';
   }
 
+  function renderRoutingModeNote(id: string): void {
+    const note = $(id);
+    const mode = currentMode();
+    note.hidden = mode === 'rule';
+    note.textContent = mode === 'global'
+      ? '全局模式下，普通流量使用全局出口。已保存的分流规则在规则模式生效。'
+      : mode === 'direct' ? '直连模式下，普通流量直接连接。已保存的分流规则在规则模式生效。' : '';
+  }
+
   function activeListenPort(): number | null {
     const cfg = liveCore?.config;
     return cfg?.['mixed-port'] || cfg?.port || liveProfile?.mixed || liveProfile?.http || liveStatus?.httpPort || null;
@@ -562,10 +571,11 @@ export function mountDesktopApp(shell: ShellController): void {
     }
     saveMap(KEY_SUB_NODES, subscriptionNodes);
 
-    if (!pendingRaw || pendingProvider !== selectedSubscription || snapshot.config?.mode === 'rule' || global?.type !== 'Selector') {
+    if (!pendingRaw || pendingProvider !== selectedSubscription || global?.type !== 'Selector') {
       return;
     }
     const belongs = POLICY_CARDS.some(p => p.name === pendingName)
+      || standaloneNodes().some(n => n.name === pendingName)
       || providers[pendingProvider]?.proxies?.some(n => n.name === pendingName);
     if (!belongs || !global.all?.includes(pendingName)) return;
     if (global.now !== pendingName) {
@@ -1050,7 +1060,7 @@ export function mountDesktopApp(shell: ShellController): void {
         ? '未启动'
         : !activeCapture
           ? '仅本地监听'
-          : `${mode === 'direct' ? '直连' : '已连接'} · ${activeExit}`;
+          : mode === 'direct' ? '直连' : `已连接 · ${activeExit}`;
 
     const coreBtn = $<HTMLButtonElement>('coreControlBtn');
     coreBtn.disabled = !liveStatus || networkUpdating || changingSubscription;
@@ -1208,6 +1218,7 @@ export function mountDesktopApp(shell: ShellController): void {
     }).join('') || `<div style="grid-column:1/-1;text-align:center;padding:24px;color:var(--muted)">没有匹配的节点</div>`;
 
     // Right App Exits (real top 4 grouped apps)
+    renderRoutingModeNote('homeRoutingModeNote');
     const ruleMap = programPathExits();
     const topApps = liveApps.filter(app => !app.background && (!q || [app.name, ...app.paths].some(value => value.toLowerCase().includes(q)))).slice(0, 4);
     $('homeAppExits').innerHTML = topApps.length
@@ -1238,7 +1249,7 @@ export function mountDesktopApp(shell: ShellController): void {
       : `<div style="padding:26px 14px;text-align:center;color:var(--muted);font-size:var(--type-label)">${q ? '没有匹配的应用' : processStatus}</div>`;
 
     // Active subscription summary
-    const activeSub = liveProfile?.providers.find(p => p.name === selectedSubscription) || liveProfile?.providers[0];
+    const activeSub = liveProfile?.providers.find(p => p.name === selectedSubscription);
     if (activeSub) {
       const meta = subscriptionCardData.get(activeSub.name);
       const usage = meta?.usage;
@@ -1268,13 +1279,14 @@ export function mountDesktopApp(shell: ShellController): void {
       `;
     } else {
       const staticCount = standaloneNodes().length;
+      const providerCount = liveProfile?.providers.length ?? 0;
       $('homeSubCard').innerHTML = `
         <div style="display:flex;align-items:center;justify-content:space-between">
           <div style="display:flex;align-items:center;gap:10px">
             <span class="sq md orange"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor"><polygon points="12 3 3 8 12 13 21 8 12 3"/><polyline points="3 12.5 12 17.5 21 12.5"/></svg></span>
             <div>
-              <strong class="card-title" style="display:block">${staticCount ? `独立导入节点 (${staticCount})` : '暂无远程订阅'}</strong>
-              <small style="color:var(--muted);font-size:var(--type-caption)">${staticCount ? '已导入节点可直接代理或加入分组' : '支持 HTTPS 订阅与单节点分享链接'}</small>
+              <strong class="card-title" style="display:block">${providerCount ? '完整配置' : staticCount ? `独立导入节点 (${staticCount})` : '暂无远程订阅'}</strong>
+              <small style="color:var(--muted);font-size:var(--type-caption)">${providerCount ? `使用配置文件中的 ${providerCount} 个订阅源` : staticCount ? '已导入节点可直接代理或加入分组' : '支持 HTTPS 订阅与单节点分享链接'}</small>
             </div>
           </div>
 
@@ -1618,6 +1630,7 @@ rules:
 
 
   function renderSplit(): void {
+    renderRoutingModeNote('splitRoutingModeNote');
     const search = $<HTMLInputElement>('ruleSearch');
     search.placeholder = { rules: '搜索规则', groups: '搜索分组', procs: '搜索运行中的程序' }[splitSub];
     search.setAttribute('aria-label', { rules: '搜索分流规则', groups: '搜索策略分组', procs: '搜索运行中的程序' }[splitSub]);
